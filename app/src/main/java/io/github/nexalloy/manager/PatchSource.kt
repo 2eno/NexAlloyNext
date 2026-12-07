@@ -14,8 +14,9 @@ import java.util.UUID
  * [url] is either a GitHub repository (`owner/repo` or `https://github.com/owner/repo`), whose
  * latest release provides the bundles as `.nxb` assets, or the URL of a bundle JSON file:
  * ```json
- * { "version": "1.2.0", "download_url": "https://…/bundle.nxb", "description": "changelog" }
+ * { "version": "1.2.0", "download_url": "https://…/bundle.nxb", "description": "changelog", "sha256": "<hex>" }
  * ```
+ * `sha256` is optional. GitHub assets provide it as their `digest` or a `<name>.sha256` companion asset.
  */
 data class PatchSource(
     val id: String,
@@ -64,9 +65,11 @@ class SourceRelease(
     val version: String,
     val changelog: String,
     val pageUrl: String?,
-    /** File name to download URL of each bundle in the release. */
-    val bundles: List<Pair<String, String>>,
+    val bundles: List<SourceBundle>,
 )
+
+/** A bundle file of a release; [sha256] is the hex hash the source states for it, if any. */
+data class SourceBundle(val fileName: String, val url: String, val sha256: String? = null)
 
 /** Persists the configured sources in the manager's own preferences. */
 class SourceStore(context: Context) {
@@ -110,8 +113,16 @@ object SourceClient {
         }
     }
 
-    private fun latestGitHubRelease(repository: String, prerelease: Boolean): SourceRelease {
-        val releases = JSONArray(get("https://api.github.com/repos/$repository/releases?per_page=20"))
+    private fun latestGitHubRelease(repository: String, prerelease: Boolean): SourceRelease =
+        parseGitHubReleases(get("https://api.github.com/repos/$repository/releases?per_page=20"), repository, prerelease, ::get)
+
+    internal fun parseGitHubReleases(
+        body: String,
+        repository: String,
+        prerelease: Boolean,
+        fetch: (String) -> String,
+    ): SourceRelease {
+        val releases = JSONArray(body)
         val candidates = (0 until releases.length()).map { releases.getJSONObject(it) }
             .filter { !it.optBoolean("draft") }
             .filter { it.getJSONArray("assets").let { assets ->
@@ -122,9 +133,14 @@ object SourceClient {
         for (release in candidates) {
             if (release.optBoolean("prerelease") && !allowPrerelease) continue
             val assets = release.getJSONArray("assets")
-            val bundles = (0 until assets.length()).map { assets.getJSONObject(it) }
-                .filter { it.getString("name").endsWith(BUNDLE_EXTENSION) }
-                .map { it.getString("name") to it.getString("browser_download_url") }
+            val all = (0 until assets.length()).map { assets.getJSONObject(it) }
+            val bundles = all.filter { it.getString("name").endsWith(BUNDLE_EXTENSION) }.map { asset ->
+                val name = asset.getString("name")
+                val sidecar = all.find { it.getString("name") == "$name.sha256" }
+                val hash = asset.optString("digest").takeIf { it.startsWith("sha256:") }?.let { parseSha256(it.removePrefix("sha256:")) }
+                    ?: sidecar?.let { runCatching { parseSha256(fetch(it.getString("browser_download_url"))) }.getOrNull() }
+                SourceBundle(name, asset.getString("browser_download_url"), hash)
+            }
             if (bundles.isEmpty()) continue
             return SourceRelease(
                 version = release.getString("tag_name"),
@@ -136,17 +152,25 @@ object SourceClient {
         throw SourceException("No release of $repository contains a $BUNDLE_EXTENSION patch bundle")
     }
 
-    private fun jsonRelease(url: String): SourceRelease {
-        val json = JSONObject(get(url))
+    private fun jsonRelease(url: String): SourceRelease = parseJsonRelease(get(url), url)
+
+    internal fun parseJsonRelease(body: String, url: String): SourceRelease {
+        val json = JSONObject(body)
         val downloadUrl = json.optString("download_url").takeIf { it.isNotEmpty() }
             ?: throw SourceException("$url has no download_url")
         return SourceRelease(
             version = json.optString("version", downloadUrl),
             changelog = json.optString("description"),
             pageUrl = null,
-            bundles = listOf(downloadUrl.substringAfterLast('/') to downloadUrl),
+            bundles = listOf(SourceBundle(downloadUrl.substringAfterLast('/'), downloadUrl, parseSha256(json.optString("sha256")))),
         )
     }
+
+    /** The lowercase hex SHA-256 in [text], which may be a `sha256sum` line (`<hex>  file`); null if there is none. */
+    internal fun parseSha256(text: String?): String? =
+        text?.trim()?.substringBefore(' ')?.lowercase()?.takeIf { SHA256.matches(it) }
+
+    private val SHA256 = Regex("[0-9a-f]{64}")
 
     fun get(url: String): String = open(url).inputStream.use { it.readBytes().decodeToString() }
 
