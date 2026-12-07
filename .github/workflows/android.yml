@@ -10,8 +10,10 @@ jobs:
   build:
 
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Only the push to main creates the nightly release and needs write access.
     permissions:
-      contents: write
+      contents: ${{ github.event_name == 'push' && 'write' || 'read' }}
 
     steps:
     - uses: actions/checkout@v6
@@ -29,18 +31,28 @@ jobs:
     - name: Write key
       if: github.event_name != 'pull_request'
       run: |
-        if [ -z "${{ secrets.KEYSTORE }}" ]; then
+        if [ -z "$KEYSTORE" ]; then
           echo "::warning::Signing secrets are missing, the release APK is not built. Add KEYSTORE (base64), KEYSTORE_PASSWORD, KEYSTORE_ALIAS and KEYSTORE_ALIAS_PASSWORD in Settings > Secrets and variables > Actions."
           exit 0
         fi
-        echo KEYSTORE_PASSWORD=${{ secrets.KEYSTORE_PASSWORD }} > signing.properties
-        echo KEYSTORE_ALIAS=${{ secrets.KEYSTORE_ALIAS }} >> signing.properties
-        echo KEYSTORE_ALIAS_PASSWORD='${{ secrets.KEYSTORE_ALIAS_PASSWORD }}' >> signing.properties
-        echo KEYSTORE_FILE=../key.jks >> signing.properties
-        echo ${{ secrets.KEYSTORE }} | base64 --decode > key.jks
+        {
+          printf 'KEYSTORE_PASSWORD=%s\n' "$KEYSTORE_PASSWORD"
+          printf 'KEYSTORE_ALIAS=%s\n' "$KEYSTORE_ALIAS"
+          printf 'KEYSTORE_ALIAS_PASSWORD=%s\n' "$KEYSTORE_ALIAS_PASSWORD"
+          printf 'KEYSTORE_FILE=../key.jks\n'
+        } > signing.properties
+        printf '%s' "$KEYSTORE" | base64 --decode > key.jks
+      env:
+        KEYSTORE: ${{ secrets.KEYSTORE }}
+        KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        KEYSTORE_ALIAS: ${{ secrets.KEYSTORE_ALIAS }}
+        KEYSTORE_ALIAS_PASSWORD: ${{ secrets.KEYSTORE_ALIAS_PASSWORD }}
 
     - name: Unit tests
       run: ./gradlew testDebugUnitTest
+
+    - name: Lint
+      run: ./gradlew lintDebug
 
     - name: Build module
       run: ./gradlew :app:assembleDebug
@@ -69,3 +81,7 @@ jobs:
           --notes "Nightly build from commit ${GIT_DESCRIBE}."
       env:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+    - name: Delete signing material
+      if: always()
+      run: rm -f key.jks signing.properties
