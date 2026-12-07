@@ -51,6 +51,7 @@
     <string name="source_update_available">Installed %1$s · update to %2$s</string>
     <string name="source_up_to_date">Installed %s · up to date</string>
     <string name="bundles_installed">Installed %s. Force stop the patched apps to apply.</string>
+    <string name="source_unverified">Warning: this source provides no SHA-256 checksum, so the download cannot be verified.</string>
     <string name="install_failed">Install failed: %s</string>
     <string name="remove_title">Remove %s?</string>
     <string name="action_install">Install</string>

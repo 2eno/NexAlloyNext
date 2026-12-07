@@ -27,8 +27,12 @@ class BundleManager(private val context: Context, private val service: XposedSer
 
     val installed: List<InstalledBundle> get() = BundleRegistry.read(registryPrefs)
 
-    /** Installs or updates a bundle. Blocking; call off the main thread. */
-    fun install(input: InputStream, sourceId: String?): InstalledBundle {
+    /**
+     * Installs or updates a bundle. Blocking; call off the main thread.
+     *
+     * If [expectedSha256] is given, a bundle with a different hash is rejected with [InvalidBundleException].
+     */
+    fun install(input: InputStream, sourceId: String?, expectedSha256: String? = null): InstalledBundle {
         val tmp = File.createTempFile("bundle", ".apk", context.cacheDir)
         try {
             val digest = MessageDigest.getInstance("SHA-256")
@@ -41,7 +45,9 @@ class BundleManager(private val context: Context, private val service: XposedSer
                     output.write(buffer, 0, read)
                 }
             }
-            val hash = digest.digest().joinToString("") { "%02x".format(it) }.take(16)
+            val fullHash = digest.digest().joinToString("") { "%02x".format(it) }
+            verifySha256(fullHash, expectedSha256)
+            val hash = fullHash.take(16)
 
             val manifest = BundleManifest.read(context.packageManager, tmp)
             var clash = installed.find {
@@ -155,8 +161,15 @@ class BundleManager(private val context: Context, private val service: XposedSer
         loadedApps.remove(fileName)
     }
 
-    private companion object {
+    companion object {
+        /** Throws [InvalidBundleException] if [expected] is given and differs from [actual]. */
+        fun verifySha256(actual: String, expected: String?) {
+            if (expected != null && !actual.equals(expected.trim(), ignoreCase = true)) {
+                throw InvalidBundleException("Bundle checksum mismatch: expected $expected but got $actual")
+            }
+        }
+
         /** Bundles are loaded at most once per manager process; their file names change with every update. */
-        val loadedApps = mutableMapOf<String, List<AppPatchInfo>>()
+        private val loadedApps = mutableMapOf<String, List<AppPatchInfo>>()
     }
 }

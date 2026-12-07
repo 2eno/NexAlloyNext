@@ -119,4 +119,5 @@ tasks.withType<Test>().configureEach {
 
 dependencies {
     testImplementation(kotlin("test-junit5"))
+    testImplementation("org.json:json:20240303")
 }
