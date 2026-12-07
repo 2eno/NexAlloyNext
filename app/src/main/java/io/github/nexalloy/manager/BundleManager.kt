@@ -45,15 +45,21 @@ class BundleManager internal constructor(private val env: Env) {
 
     val installed: List<InstalledBundle> get() = env.readRegistry()
 
-    /** Installs or updates a bundle. Blocking; call off the main thread. */
-    fun install(input: InputStream, sourceId: String?): InstalledBundle = synchronized(lock) {
+    /**
+     * Installs or updates a bundle. Blocking; call off the main thread.
+     *
+     * If [expectedSha256] is given, a bundle with a different hash is rejected with [InvalidBundleException].
+     */
+    fun install(input: InputStream, sourceId: String?, expectedSha256: String? = null): InstalledBundle = synchronized(lock) {
         val tmp = File.createTempFile("bundle", ".apk", env.cacheDir)
         try {
             val digest = MessageDigest.getInstance("SHA-256")
             tmp.outputStream().use { output ->
                 input.copyLimited(output) { buf, n -> digest.update(buf, 0, n) }
             }
-            val hash = digest.digest().joinToString("") { "%02x".format(it) }.take(16)
+            val fullHash = digest.digest().joinToString("") { "%02x".format(it) }
+            verifySha256(fullHash, expectedSha256)
+            val hash = fullHash.take(16)
 
             val manifest = env.readManifest(tmp)
             var clash = installed.find {
@@ -188,7 +194,14 @@ class BundleManager internal constructor(private val env: Env) {
         loadedApps.remove(fileName)
     }
 
-    private companion object {
+    companion object {
+        /** Throws [InvalidBundleException] if [expected] is given and differs from [actual]. */
+        fun verifySha256(actual: String, expected: String?) {
+            if (expected != null && !actual.equals(expected.trim(), ignoreCase = true)) {
+                throw InvalidBundleException("Bundle checksum mismatch: expected $expected but got $actual")
+            }
+        }
+
         /** Bundles are loaded at most once per manager process; their file names change with every update. */
         val loadedApps = java.util.concurrent.ConcurrentHashMap<String, List<AppPatchInfo>>()
 
