@@ -28,7 +28,7 @@ class BundleManager(private val context: Context, private val service: XposedSer
     val installed: List<InstalledBundle> get() = BundleRegistry.read(registryPrefs)
 
     /** Installs or updates a bundle. Blocking; call off the main thread. */
-    fun install(input: InputStream, sourceId: String?): InstalledBundle {
+    fun install(input: InputStream, sourceId: String?): InstalledBundle = synchronized(lock) {
         val tmp = File.createTempFile("bundle", ".apk", context.cacheDir)
         try {
             val digest = MessageDigest.getInstance("SHA-256")
@@ -64,11 +64,17 @@ class BundleManager(private val context: Context, private val service: XposedSer
             // Fails here, before anything is published, if the bundle's code cannot be loaded.
             val apps = loadApps(local, manifest.entryClass)
 
-            service.openRemoteFile(fileName).use { pfd ->
-                FileOutputStream(pfd.fileDescriptor).use { output ->
-                    output.channel.truncate(0)
-                    local.inputStream().use { it.copyTo(output) }
+            try {
+                service.openRemoteFile(fileName).use { pfd ->
+                    FileOutputStream(pfd.fileDescriptor).use { output ->
+                        output.channel.truncate(0)
+                        local.inputStream().use { it.copyTo(output) }
+                    }
                 }
+            } catch (e: Throwable) {
+                // Do not leave a half-written bundle behind; the registry has not been updated yet.
+                runCatching { service.deleteRemoteFile(fileName) }
+                throw e
             }
 
             val previous = installed.find { it.id == manifest.id }
@@ -89,18 +95,18 @@ class BundleManager(private val context: Context, private val service: XposedSer
             )
             BundleRegistry.write(registryPrefs, installed.filter { it.id != bundle.id } + bundle)
             if (previous != null && previous.fileName != fileName) deleteFiles(previous.fileName)
-            return bundle
+            bundle
         } finally {
             tmp.delete()
         }
     }
 
-    fun uninstall(bundle: InstalledBundle) {
+    fun uninstall(bundle: InstalledBundle): Unit = synchronized(lock) {
         BundleRegistry.write(registryPrefs, installed.filter { it.id != bundle.id })
         deleteFiles(bundle.fileName)
     }
 
-    fun setEnabled(bundle: InstalledBundle, enabled: Boolean) {
+    fun setEnabled(bundle: InstalledBundle, enabled: Boolean): Unit = synchronized(lock) {
         BundleRegistry.write(registryPrefs, installed.map {
             if (it.id == bundle.id) it.copy(enabled = enabled) else it
         })
@@ -130,13 +136,13 @@ class BundleManager(private val context: Context, private val service: XposedSer
     }
 
     /** The patches of an installed bundle, loaded from the manager's copy of the bundle. */
-    fun patches(bundle: InstalledBundle): List<AppPatchInfo> {
+    fun patches(bundle: InstalledBundle): List<AppPatchInfo> = synchronized(lock) {
         val local = File(localDir, bundle.fileName)
         if (!local.exists()) {
             // E.g. after the manager's data was cleared; restore from the remote file.
-            service.openRemoteFile(bundle.fileName).use { pfd ->
-                FileInputStream(pfd.fileDescriptor).use { input ->
-                    local.outputStream().use { input.copyTo(it) }
+            writeAtomically(local) { out ->
+                service.openRemoteFile(bundle.fileName).use { pfd ->
+                    FileInputStream(pfd.fileDescriptor).use { it.copyTo(out) }
                 }
             }
         }
@@ -145,7 +151,7 @@ class BundleManager(private val context: Context, private val service: XposedSer
     }
 
     private fun loadApps(apk: File, entryClass: String): List<AppPatchInfo> =
-        loadedApps.getOrPut(apk.name) {
+        loadedApps.computeIfAbsent(apk.name) {
             BundleClassLoader.load(apk, entryClass, BundleParentClassLoader(BundleManager::class.java.classLoader!!)).second
         }
 
@@ -157,6 +163,20 @@ class BundleManager(private val context: Context, private val service: XposedSer
 
     private companion object {
         /** Bundles are loaded at most once per manager process; their file names change with every update. */
-        val loadedApps = mutableMapOf<String, List<AppPatchInfo>>()
+        val loadedApps = java.util.concurrent.ConcurrentHashMap<String, List<AppPatchInfo>>()
+
+        /** Serializes install, uninstall and restore, which may be called from several coroutines. */
+        val lock = Any()
+    }
+}
+
+/** Writes [dest] via a `.tmp` sibling and renames it, so [dest] never exists half-written. */
+internal fun writeAtomically(dest: File, write: (java.io.OutputStream) -> Unit) {
+    val tmp = File(dest.parentFile, dest.name + ".tmp")
+    try {
+        tmp.outputStream().use(write)
+        if (!tmp.renameTo(dest)) throw java.io.IOException("Cannot rename $tmp to $dest")
+    } finally {
+        tmp.delete()
     }
 }
