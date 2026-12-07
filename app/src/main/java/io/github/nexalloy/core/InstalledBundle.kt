@@ -95,10 +95,11 @@ object BundleRegistry {
 
     fun read(prefs: SharedPreferences): List<InstalledBundle> {
         val raw = prefs.getString(KEY, null) ?: return emptyList()
-        return runCatching {
-            val array = JSONArray(raw)
-            (0 until array.length()).map { InstalledBundle.fromJson(array.getJSONObject(it)) }
-        }.getOrDefault(emptyList())
+        val array = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
+        // A broken entry only drops itself, the other bundles keep loading.
+        return (0 until array.length()).mapNotNull { i ->
+            runCatching { InstalledBundle.fromJson(array.getJSONObject(i)) }.getOrNull()
+        }
     }
 
     fun write(prefs: SharedPreferences, bundles: List<InstalledBundle>) {

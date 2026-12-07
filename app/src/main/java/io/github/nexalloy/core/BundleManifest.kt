@@ -33,6 +33,15 @@ class BundleManifest(
         const val META_AUTHOR = "nexalloy.bundle.author"
         const val META_DESCRIPTION = "nexalloy.bundle.description"
 
+        /** @throws InvalidBundleException if the entry class or API version declared by a bundle is unusable. */
+        internal fun checkEntry(entry: String?, apiVersion: Int) {
+            if (entry.isNullOrBlank()) throw InvalidBundleException("Not a NexAlloy patch bundle")
+            if (apiVersion < 1) throw InvalidBundleException("Not a NexAlloy patch bundle")
+            if (apiVersion > PATCHER_API_VERSION) throw InvalidBundleException(
+                "Bundle requires patcher API $apiVersion, but this NexAlloyNext supports up to $PATCHER_API_VERSION. Update NexAlloyNext."
+            )
+        }
+
         /** @throws InvalidBundleException if [apk] is not a usable patch bundle. */
         fun read(packageManager: PackageManager, apk: File): BundleManifest {
             @Suppress("DEPRECATION")
@@ -44,12 +53,8 @@ class BundleManifest(
             app.publicSourceDir = apk.path
             val meta = app.metaData ?: throw InvalidBundleException("Not a NexAlloy patch bundle")
             val entry = meta.getString(META_ENTRY)
-                ?: throw InvalidBundleException("Not a NexAlloy patch bundle")
             val apiVersion = meta.getInt(META_API_VERSION, 0)
-            if (apiVersion < 1) throw InvalidBundleException("Not a NexAlloy patch bundle")
-            if (apiVersion > PATCHER_API_VERSION) throw InvalidBundleException(
-                "Bundle requires patcher API $apiVersion, but this NexAlloyNext supports up to $PATCHER_API_VERSION. Update NexAlloyNext."
-            )
+            checkEntry(entry, apiVersion)
             val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 info.longVersionCode
             } else {
@@ -69,7 +74,7 @@ class BundleManifest(
                 name = app.loadLabel(packageManager).toString(),
                 version = info.versionName ?: versionCode.toString(),
                 versionCode = versionCode,
-                entryClass = entry,
+                entryClass = entry!!,
                 apiVersion = apiVersion,
                 author = metaString(META_AUTHOR),
                 description = metaString(META_DESCRIPTION),
