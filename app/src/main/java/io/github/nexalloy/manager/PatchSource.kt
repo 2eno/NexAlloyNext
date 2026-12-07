@@ -5,6 +5,9 @@ import io.github.nexalloy.core.BuildConfig
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
+import java.io.FilterInputStream
+import java.io.InputStream
+import java.net.URI
 import java.net.URL
 import java.util.UUID
 
@@ -48,7 +51,7 @@ data class PatchSource(
         )
 
         fun create(name: String, url: String, prerelease: Boolean = false) =
-            PatchSource(UUID.randomUUID().toString(), name, url.trim(), prerelease)
+            PatchSource(UUID.randomUUID().toString(), name, url.trim().also { SourceClient.requireHttps(it) }, prerelease)
 
         /** The NexAlloy Patches and 2eno Patches bundles. */
         val default = PatchSource(
@@ -148,20 +151,69 @@ object SourceClient {
         )
     }
 
-    fun get(url: String): String = open(url).inputStream.use { it.readBytes().decodeToString() }
+    const val MAX_JSON_BYTES = 5L * 1024 * 1024
+    const val MAX_BUNDLE_BYTES = 50L * 1024 * 1024
+    private const val MAX_REDIRECTS = 5
 
-    fun open(url: String): HttpURLConnection {
-        val connection = URL(url).openConnection() as HttpURLConnection
-        connection.connectTimeout = 15_000
-        connection.readTimeout = 30_000
-        connection.setRequestProperty("User-Agent", "NexAlloy/${BuildConfig.VERSION_NAME}")
-        if (url.startsWith("https://api.github.com/")) {
-            connection.setRequestProperty("Accept", "application/vnd.github+json")
+    fun get(url: String): String = openStream(url, MAX_JSON_BYTES).use { it.readBytes().decodeToString() }
+
+    /**
+     * Rejects every URL with an explicit scheme other than https. Scheme-less input such as the
+     * `owner/repo` shorthand is left alone, it only ever resolves to https://github.com.
+     */
+    fun requireHttps(url: String) {
+        val trimmed = url.trim()
+        if (trimmed.contains("://") || trimmed.startsWith("//")) {
+            val scheme = runCatching { URI(trimmed).scheme }.getOrNull()
+            if (!"https".equals(scheme, ignoreCase = true)) throw SourceException("Only https:// URLs are allowed: $url")
         }
-        val code = connection.responseCode
-        if (code !in 200..299) throw SourceException("HTTP $code for $url")
-        return connection
     }
+
+    /** Opens [url] and returns its body, failing with a [SourceException] after more than [maxBytes]. */
+    fun openStream(url: String, maxBytes: Long): InputStream {
+        var current = url.trim()
+        repeat(MAX_REDIRECTS + 1) {
+            if (!current.startsWith("https://", ignoreCase = true)) throw SourceException("Only https:// URLs are allowed: $current")
+            val connection = URL(current).openConnection() as HttpURLConnection
+            connection.instanceFollowRedirects = false
+            connection.connectTimeout = 15_000
+            connection.readTimeout = 30_000
+            connection.setRequestProperty("User-Agent", "NexAlloy/${BuildConfig.VERSION_NAME}")
+            if (current.startsWith("https://api.github.com/")) {
+                connection.setRequestProperty("Accept", "application/vnd.github+json")
+            }
+            val code = connection.responseCode
+            if (code in intArrayOf(301, 302, 303, 307, 308)) {
+                val location = connection.getHeaderField("Location")
+                    ?: throw SourceException("Redirect without Location for $current")
+                connection.disconnect()
+                current = URI(current).resolve(location).toString()
+                return@repeat
+            }
+            if (code !in 200..299) throw SourceException("HTTP $code for $current")
+            if (connection.contentLengthLong > maxBytes) throw SourceException("Response of $current exceeds $maxBytes bytes")
+            return LimitedInputStream(connection.inputStream, maxBytes)
+        }
+        throw SourceException("Too many redirects for $url")
+    }
+}
+
+/** Fails with a [SourceException] once more than [limit] bytes were read. */
+class LimitedInputStream(input: InputStream, private val limit: Long) : FilterInputStream(input) {
+    private var count = 0L
+
+    private fun add(n: Int): Int {
+        if (n > 0) {
+            count += n
+            if (count > limit) throw SourceException("Response exceeds $limit bytes")
+        }
+        return n
+    }
+
+    override fun read(): Int = super.read().also { if (it >= 0) add(1) }
+    override fun read(b: ByteArray, off: Int, len: Int): Int = add(super.read(b, off, len))
+    override fun skip(n: Long): Long = super.skip(n).also { count += it; if (count > limit) throw SourceException("Response exceeds $limit bytes") }
+    override fun markSupported() = false
 }
 
 class SourceException(message: String) : Exception(message)
