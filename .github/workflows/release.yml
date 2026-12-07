@@ -21,6 +21,7 @@ jobs:
   build:
 
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     permissions:
       contents: write
 
@@ -39,8 +40,8 @@ jobs:
 
     - name: Write key
       run: |
-        if [ -z "${{ secrets.KEYSTORE }}" ]; then
-          if [[ "${{ env.TAG }}" != *-* ]]; then
+        if [ -z "$KEYSTORE" ]; then
+          if [[ "$TAG" != *-* ]]; then
             echo "::error::Signing secrets are missing. Add KEYSTORE (base64), KEYSTORE_PASSWORD, KEYSTORE_ALIAS and KEYSTORE_ALIAS_PASSWORD in Settings > Secrets and variables > Actions."
             exit 1
           fi
@@ -49,11 +50,18 @@ jobs:
           echo "DEBUG_SIGNED=true" >> "$GITHUB_ENV"
           exit 0
         fi
-        echo KEYSTORE_PASSWORD=${{ secrets.KEYSTORE_PASSWORD }} > signing.properties
-        echo KEYSTORE_ALIAS=${{ secrets.KEYSTORE_ALIAS }} >> signing.properties
-        echo KEYSTORE_ALIAS_PASSWORD='${{ secrets.KEYSTORE_ALIAS_PASSWORD }}' >> signing.properties
-        echo KEYSTORE_FILE=../key.jks >> signing.properties
-        echo ${{ secrets.KEYSTORE }} | base64 --decode > key.jks
+        {
+          printf 'KEYSTORE_PASSWORD=%s\n' "$KEYSTORE_PASSWORD"
+          printf 'KEYSTORE_ALIAS=%s\n' "$KEYSTORE_ALIAS"
+          printf 'KEYSTORE_ALIAS_PASSWORD=%s\n' "$KEYSTORE_ALIAS_PASSWORD"
+          printf 'KEYSTORE_FILE=../key.jks\n'
+        } > signing.properties
+        printf '%s' "$KEYSTORE" | base64 --decode > key.jks
+      env:
+        KEYSTORE: ${{ secrets.KEYSTORE }}
+        KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        KEYSTORE_ALIAS: ${{ secrets.KEYSTORE_ALIAS }}
+        KEYSTORE_ALIAS_PASSWORD: ${{ secrets.KEYSTORE_ALIAS_PASSWORD }}
 
     - name: Build module and patcher API
       run: ./gradlew :app:assembleRelease :patcher:publishAllPublicationsToReleaseRepository
@@ -98,3 +106,7 @@ jobs:
       env:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         PATTERN: ${{ inputs.delete }}
+
+    - name: Delete signing material
+      if: always()
+      run: rm -f key.jks signing.properties
