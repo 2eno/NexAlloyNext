@@ -33,13 +33,7 @@ class BundleManager(private val context: Context, private val service: XposedSer
         try {
             val digest = MessageDigest.getInstance("SHA-256")
             tmp.outputStream().use { output ->
-                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                while (true) {
-                    val read = input.read(buffer)
-                    if (read < 0) break
-                    digest.update(buffer, 0, read)
-                    output.write(buffer, 0, read)
-                }
+                input.copyLimited(output) { buf, n -> digest.update(buf, 0, n) }
             }
             val hash = digest.digest().joinToString("") { "%02x".format(it) }.take(16)
 

@@ -148,9 +148,11 @@ object SourceClient {
         )
     }
 
-    fun get(url: String): String = open(url).inputStream.use { it.readBytes().decodeToString() }
+    fun get(url: String): String =
+        open(url, SizeLimits.MAX_JSON_BYTES).inputStream.use { it.readTextLimited(SizeLimits.MAX_JSON_BYTES, url) }
 
-    fun open(url: String): HttpURLConnection {
+    /** Opens [url]; rejects responses whose declared Content-Length exceeds [maxBytes]. */
+    fun open(url: String, maxBytes: Long = SizeLimits.MAX_BUNDLE_BYTES): HttpURLConnection {
         val connection = URL(url).openConnection() as HttpURLConnection
         connection.connectTimeout = 15_000
         connection.readTimeout = 30_000
@@ -160,6 +162,11 @@ object SourceClient {
         }
         val code = connection.responseCode
         if (code !in 200..299) throw SourceException("HTTP $code for $url")
+        val length = connection.contentLengthLong
+        if (length > maxBytes) {
+            connection.disconnect()
+            throw SourceException("$url is $length bytes, exceeding the limit of ${formatLimit(maxBytes)}")
+        }
         return connection
     }
 }
