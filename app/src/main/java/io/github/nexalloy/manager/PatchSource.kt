@@ -142,43 +142,39 @@ object SourceClient {
     private fun latestGitHubRelease(repository: String, prerelease: Boolean): SourceRelease =
         parseGitHubReleases(get("https://api.github.com/repos/$repository/releases?per_page=20"), repository, prerelease, ::get)
 
+    /**
+     * Parse a GitHub releases API JSON response and extract the latest release containing
+     * `.nxb` patch bundles.
+     *
+     * Skips drafts, filters for releases that have at least one `.nxb` asset, applies the
+     * prerelease fallback logic, and returns a [SourceRelease] with the bundle details.
+     * [fetch] loads the `.sha256` companion assets.
+     *
+     * @throws SourceException if the JSON is invalid, no valid release is found, or an asset
+     *   entry is malformed (missing `name` or `browser_download_url`).
+     */
     internal fun parseGitHubReleases(
         body: String,
         repository: String,
         prerelease: Boolean,
-        fetch: (String) -> String,
+        fetch: (String) -> String = ::get,
     ): SourceRelease {
-        val releases = JSONArray(body)
+        val releases: JSONArray
+        try {
+            releases = JSONArray(body)
+        } catch (e: Exception) {
+            throw SourceException("Failed to parse releases JSON for $repository: ${e.message}")
+        }
+
         val candidates = (0 until releases.length()).map { releases.getJSONObject(it) }
             .filter { !it.optBoolean("draft") }
-            .filter { it.getJSONArray("assets").let { assets ->
-                (0 until assets.length()).any { i -> assets.getJSONObject(i).getString("name").endsWith(BUNDLE_EXTENSION) }
-            } }
+            .filter { hasNxbAsset(it) }
+
         // Without a stable release, fall back to pre-releases, e.g. for projects still in alpha.
         val allowPrerelease = prerelease || candidates.none { !it.optBoolean("prerelease") }
         for (release in candidates) {
             if (release.optBoolean("prerelease") && !allowPrerelease) continue
-            val assets = release.getJSONArray("assets")
-            val all = (0 until assets.length()).map { assets.getJSONObject(it) }
-            val bundles = all.filter { it.getString("name").endsWith(BUNDLE_EXTENSION) }.map { asset ->
-                val name = asset.getString("name")
-                val sidecar = all.find { it.getString("name") == "$name.sha256" }
-                val digest = asset.optString("digest").takeIf { it.startsWith("sha256:") }?.removePrefix("sha256:")
-                val url = asset.getString("browser_download_url")
-                val digestHash = parseSha256(digest)
-                when {
-                    digestHash != null -> SourceBundle(name, url, digestHash)
-                    // A failure is kept for the install, so it does not break the update check.
-                    sidecar != null -> runCatching { fetch(sidecar.getString("browser_download_url")) }.fold(
-                        onSuccess = { bundleWithChecksum(name, url, it) },
-                        onFailure = {
-                            SourceBundle(name, url, checksumError = "The SHA-256 checksum of $name could not be fetched: ${it.message ?: it}")
-                        },
-                    )
-                    digest != null -> bundleWithChecksum(name, url, digest)
-                    else -> SourceBundle(name, url)
-                }
-            }
+            val bundles = parseNxbBundles(release, fetch)
             if (bundles.isEmpty()) continue
             return SourceRelease(
                 version = release.getString("tag_name"),
@@ -190,10 +186,70 @@ object SourceClient {
         throw SourceException("No release of $repository contains a $BUNDLE_EXTENSION patch bundle")
     }
 
+    /** Returns true if the release has at least one asset whose name ends with [BUNDLE_EXTENSION]. */
+    private fun hasNxbAsset(release: JSONObject): Boolean {
+        val assets = release.optJSONArray("assets") ?: return false
+        var found = false
+        for (i in 0 until assets.length()) {
+            try {
+                val name = assets.getJSONObject(i).getString("name")
+                if (name.endsWith(BUNDLE_EXTENSION)) {
+                    found = true
+                    break
+                }
+            } catch (e: Exception) {
+                // malformed asset — skip
+            }
+        }
+        return found
+    }
+
+    /** Parses the `.nxb` assets of a release JSON object into bundles with their stated checksums. */
+    private fun parseNxbBundles(release: JSONObject, fetch: (String) -> String): List<SourceBundle> {
+        val assets = release.optJSONArray("assets") ?: return emptyList()
+        val all = (0 until assets.length()).map { assets.getJSONObject(it) }
+        return all.mapNotNull { asset ->
+            val name: String
+            val url: String
+            try {
+                name = asset.getString("name")
+                url = asset.getString("browser_download_url")
+            } catch (e: Exception) {
+                throw SourceException("Malformed asset entry in release of $release: ${e.message}")
+            }
+            if (!name.endsWith(BUNDLE_EXTENSION)) return@mapNotNull null
+            val sidecar = all.find { it.optString("name") == "$name.sha256" }
+            val digest = asset.optString("digest").takeIf { it.startsWith("sha256:") }?.removePrefix("sha256:")
+            val digestHash = parseSha256(digest)
+            when {
+                digestHash != null -> SourceBundle(name, url, digestHash)
+                // A failure is kept for the install, so it does not break the update check.
+                sidecar != null -> runCatching { fetch(sidecar.getString("browser_download_url")) }.fold(
+                    onSuccess = { bundleWithChecksum(name, url, it) },
+                    onFailure = {
+                        SourceBundle(name, url, checksumError = "The SHA-256 checksum of $name could not be fetched: ${it.message ?: it}")
+                    },
+                )
+                digest != null -> bundleWithChecksum(name, url, digest)
+                else -> SourceBundle(name, url)
+            }
+        }
+    }
+
     private fun jsonRelease(url: String): SourceRelease = parseJsonRelease(get(url), url)
 
+    /**
+     * Parse a JSON release file and produce a [SourceRelease].
+     *
+     * @throws SourceException if [body] lacks a `download_url` field or is invalid.
+     */
     internal fun parseJsonRelease(body: String, url: String): SourceRelease {
-        val json = JSONObject(body)
+        val json: JSONObject
+        try {
+            json = JSONObject(body)
+        } catch (e: Exception) {
+            throw SourceException("Failed to parse release JSON from $url: ${e.message}")
+        }
         val downloadUrl = json.optString("download_url").takeIf { it.isNotEmpty() }
             ?: throw SourceException("$url has no download_url")
         val fileName = downloadUrl.substringAfterLast('/')
