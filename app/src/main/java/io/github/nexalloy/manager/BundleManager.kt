@@ -21,15 +21,33 @@ import java.security.MessageDigest
  * Bundle APKs are stored twice: as a remote file of the Xposed service, which hooked apps read,
  * and in the manager's own storage, from which the manager lists their patches.
  */
-class BundleManager(private val context: Context, private val service: XposedService) {
-    private val registryPrefs get() = service.getRemotePreferences(BundleRegistry.PREFS_GROUP)
-    private val localDir get() = File(context.filesDir, "bundles").apply { mkdirs() }
+class BundleManager internal constructor(private val env: Env) {
+    constructor(context: Context, service: XposedService) : this(AndroidEnv(context, service))
 
-    val installed: List<InstalledBundle> get() = BundleRegistry.read(registryPrefs)
+    /** Everything [BundleManager] needs from Android and the Xposed service; a seam for tests. */
+    internal interface Env {
+        val cacheDir: File
+        val localDir: File
+        fun readRegistry(): List<InstalledBundle>
+        fun writeRegistry(bundles: List<InstalledBundle>)
+        fun readManifest(apk: File): BundleManifest
+        fun loadBundle(apk: File, entryClass: String): List<AppPatchInfo>
+        /** Replaces the remote file [fileName] with the content of [source]. */
+        fun publish(fileName: String, source: File)
+        fun readRemote(fileName: String, out: java.io.OutputStream)
+        fun deleteRemote(fileName: String)
+        val scope: List<String>
+        fun isInstalled(packageName: String): Boolean
+        fun requestScope(packages: List<String>, listener: XposedService.OnScopeEventListener)
+    }
+
+    private val localDir get() = env.localDir
+
+    val installed: List<InstalledBundle> get() = env.readRegistry()
 
     /** Installs or updates a bundle. Blocking; call off the main thread. */
     fun install(input: InputStream, sourceId: String?): InstalledBundle = synchronized(lock) {
-        val tmp = File.createTempFile("bundle", ".apk", context.cacheDir)
+        val tmp = File.createTempFile("bundle", ".apk", env.cacheDir)
         try {
             val digest = MessageDigest.getInstance("SHA-256")
             tmp.outputStream().use { output ->
@@ -43,13 +61,15 @@ class BundleManager(private val context: Context, private val service: XposedSer
             }
             val hash = digest.digest().joinToString("") { "%02x".format(it) }.take(16)
 
-            val manifest = BundleManifest.read(context.packageManager, tmp)
+            val manifest = env.readManifest(tmp)
             var clash = installed.find {
                 it.id != manifest.id && manifest.resourcePackageId != 0 && it.resourcePackageId == manifest.resourcePackageId
             }
-            // A source that renamed its bundle: the new bundle replaces the old one.
+            // A source that renamed its bundle: the new bundle replaces the old one, but the old one
+            // is only removed once the new one has been loaded and published.
+            var replaced: InstalledBundle? = null
             if (clash != null && sourceId != null && clash.sourceId == sourceId) {
-                uninstall(clash)
+                replaced = clash
                 clash = null
             }
             if (clash != null) throw InvalidBundleException(
@@ -58,22 +78,24 @@ class BundleManager(private val context: Context, private val service: XposedSer
             )
             val fileName = "${manifest.id}-$hash.apk"
             val local = File(localDir, fileName)
-            if (!local.exists()) {
-                tmp.copyTo(local, overwrite = true)
+            val created = !local.exists()
+            if (created) {
+                writeAtomically(local) { out -> tmp.inputStream().use { it.copyTo(out) } }
             }
             // Fails here, before anything is published, if the bundle's code cannot be loaded.
-            val apps = loadApps(local, manifest.entryClass)
+            val apps = try {
+                loadApps(local, manifest.entryClass)
+            } catch (e: Throwable) {
+                if (created) local.delete()
+                throw e
+            }
 
             try {
-                service.openRemoteFile(fileName).use { pfd ->
-                    FileOutputStream(pfd.fileDescriptor).use { output ->
-                        output.channel.truncate(0)
-                        local.inputStream().use { it.copyTo(output) }
-                    }
-                }
+                env.publish(fileName, local)
             } catch (e: Throwable) {
                 // Do not leave a half-written bundle behind; the registry has not been updated yet.
-                runCatching { service.deleteRemoteFile(fileName) }
+                runCatching { env.deleteRemote(fileName) }
+                if (created) local.delete()
                 throw e
             }
 
@@ -93,7 +115,9 @@ class BundleManager(private val context: Context, private val service: XposedSer
                 targets = apps.filter { it.targets.isNotEmpty() }.associate { it.packageName to it.targets },
                 appIconColors = apps.mapNotNull { app -> app.appIconColor?.let { app.packageName to it } }.toMap(),
             )
-            BundleRegistry.write(registryPrefs, installed.filter { it.id != bundle.id } + bundle)
+            // The new bundle is safely in place; now the renamed one can go.
+            replaced?.let { uninstall(it) }
+            env.writeRegistry(installed.filter { it.id != bundle.id } + bundle)
             if (previous != null && previous.fileName != fileName) deleteFiles(previous.fileName)
             bundle
         } finally {
@@ -102,12 +126,12 @@ class BundleManager(private val context: Context, private val service: XposedSer
     }
 
     fun uninstall(bundle: InstalledBundle): Unit = synchronized(lock) {
-        BundleRegistry.write(registryPrefs, installed.filter { it.id != bundle.id })
+        env.writeRegistry(installed.filter { it.id != bundle.id })
         deleteFiles(bundle.fileName)
     }
 
     fun setEnabled(bundle: InstalledBundle, enabled: Boolean): Unit = synchronized(lock) {
-        BundleRegistry.write(registryPrefs, installed.map {
+        env.writeRegistry(installed.map {
             if (it.id == bundle.id) it.copy(enabled = enabled) else it
         })
     }
@@ -118,16 +142,13 @@ class BundleManager(private val context: Context, private val service: XposedSer
      * Apps that are not installed are left out: the framework asks the user about every requested package.
      */
     fun missingScope(): List<String> {
-        val scope = runCatching { service.scope.toSet() }.getOrDefault(emptySet())
+        val scope = runCatching { env.scope.toSet() }.getOrDefault(emptySet())
         return installed.filter { it.enabled }.flatMap { it.apps.keys }.distinct()
-            .filter { it !in scope && isInstalled(it) }
+            .filter { it !in scope && env.isInstalled(it) }
     }
 
-    private fun isInstalled(packageName: String) =
-        runCatching { context.packageManager.getPackageInfo(packageName, 0) }.isSuccess
-
     fun requestScope(packages: List<String>, onResult: (String) -> Unit) {
-        service.requestScope(packages, object : XposedService.OnScopeEventListener {
+        env.requestScope(packages, object : XposedService.OnScopeEventListener {
             override fun onScopeRequestApproved(approved: List<String>) =
                 onResult("Added to scope: ${approved.joinToString()}")
 
@@ -141,22 +162,20 @@ class BundleManager(private val context: Context, private val service: XposedSer
         if (!local.exists()) {
             // E.g. after the manager's data was cleared; restore from the remote file.
             writeAtomically(local) { out ->
-                service.openRemoteFile(bundle.fileName).use { pfd ->
-                    FileInputStream(pfd.fileDescriptor).use { it.copyTo(out) }
-                }
+                env.readRemote(bundle.fileName, out)
             }
         }
-        val manifest = BundleManifest.read(context.packageManager, local)
+        val manifest = env.readManifest(local)
         return loadApps(local, manifest.entryClass)
     }
 
     private fun loadApps(apk: File, entryClass: String): List<AppPatchInfo> =
         loadedApps.computeIfAbsent(apk.name) {
-            BundleClassLoader.load(apk, entryClass, BundleParentClassLoader(BundleManager::class.java.classLoader!!)).second
+            env.loadBundle(apk, entryClass)
         }
 
     private fun deleteFiles(fileName: String) {
-        runCatching { service.deleteRemoteFile(fileName) }
+        runCatching { env.deleteRemote(fileName) }
         File(localDir, fileName).delete()
         loadedApps.remove(fileName)
     }
@@ -178,5 +197,42 @@ internal fun writeAtomically(dest: File, write: (java.io.OutputStream) -> Unit) 
         if (!tmp.renameTo(dest)) throw java.io.IOException("Cannot rename $tmp to $dest")
     } finally {
         tmp.delete()
+    }
+}
+
+/** The production [BundleManager.Env]: the manager's storage plus the Xposed service. */
+private class AndroidEnv(private val context: Context, private val service: XposedService) : BundleManager.Env {
+    private val registryPrefs get() = service.getRemotePreferences(BundleRegistry.PREFS_GROUP)
+    override val cacheDir: File get() = context.cacheDir
+    override val localDir: File get() = File(context.filesDir, "bundles").apply { mkdirs() }
+    override fun readRegistry() = BundleRegistry.read(registryPrefs)
+    override fun writeRegistry(bundles: List<InstalledBundle>) = BundleRegistry.write(registryPrefs, bundles)
+    override fun readManifest(apk: File) = BundleManifest.read(context.packageManager, apk)
+    override fun loadBundle(apk: File, entryClass: String) =
+        BundleClassLoader.load(apk, entryClass, BundleParentClassLoader(BundleManager::class.java.classLoader!!)).second
+
+    override fun publish(fileName: String, source: File) {
+        service.openRemoteFile(fileName).use { pfd ->
+            FileOutputStream(pfd.fileDescriptor).use { output ->
+                output.channel.truncate(0)
+                source.inputStream().use { it.copyTo(output) }
+            }
+        }
+    }
+
+    override fun readRemote(fileName: String, out: java.io.OutputStream) {
+        service.openRemoteFile(fileName).use { pfd -> FileInputStream(pfd.fileDescriptor).use { it.copyTo(out) } }
+    }
+
+    override fun deleteRemote(fileName: String) {
+        service.deleteRemoteFile(fileName)
+    }
+
+    override val scope: List<String> get() = service.scope
+    override fun isInstalled(packageName: String) =
+        runCatching { context.packageManager.getPackageInfo(packageName, 0) }.isSuccess
+
+    override fun requestScope(packages: List<String>, listener: XposedService.OnScopeEventListener) {
+        service.requestScope(packages, listener)
     }
 }
