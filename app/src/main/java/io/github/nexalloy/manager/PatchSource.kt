@@ -149,9 +149,10 @@ object SourceClient {
      * Skips drafts, filters for releases that have at least one `.nxb` asset, applies the
      * prerelease fallback logic, and returns a [SourceRelease] with the bundle details.
      * [fetch] loads the `.sha256` companion assets.
+     * Malformed asset entries (missing name, missing download URL, or non-object elements)
+     * are silently skipped — matching the policy in [hasNxbAsset].
      *
-     * @throws SourceException if the JSON is invalid, no valid release is found, or an asset
-     *   entry is malformed (missing `name` or `browser_download_url`).
+     * @throws SourceException if the JSON is invalid or no valid release is found.
      */
     internal fun parseGitHubReleases(
         body: String,
@@ -207,17 +208,13 @@ object SourceClient {
     /** Parses the `.nxb` assets of a release JSON object into bundles with their stated checksums. */
     private fun parseNxbBundles(release: JSONObject, fetch: (String) -> String): List<SourceBundle> {
         val assets = release.optJSONArray("assets") ?: return emptyList()
-        val all = (0 until assets.length()).map { assets.getJSONObject(it) }
+        val all = (0 until assets.length()).mapNotNull { assets.optJSONObject(it) }
         return all.mapNotNull { asset ->
-            val name: String
-            val url: String
-            try {
-                name = asset.getString("name")
-                url = asset.getString("browser_download_url")
-            } catch (e: Exception) {
-                throw SourceException("Malformed asset entry in release of $release: ${e.message}")
-            }
-            if (!name.endsWith(BUNDLE_EXTENSION)) return@mapNotNull null
+            // Skip any asset entry that cannot be processed — same policy as hasNxbAsset
+            val name = runCatching { asset.getString("name") }.getOrNull()
+                ?.takeIf { it.endsWith(BUNDLE_EXTENSION) } ?: return@mapNotNull null
+            val url = runCatching { asset.getString("browser_download_url") }.getOrNull()
+                ?: return@mapNotNull null
             val sidecar = all.find { it.optString("name") == "$name.sha256" }
             val digest = asset.optString("digest").takeIf { it.startsWith("sha256:") }?.removePrefix("sha256:")
             val digestHash = parseSha256(digest)
