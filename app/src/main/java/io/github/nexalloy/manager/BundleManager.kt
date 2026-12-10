@@ -94,8 +94,11 @@ class BundleManager internal constructor(private val env: Env) {
                 env.publish(fileName, local)
             } catch (e: Throwable) {
                 // Do not leave a half-written bundle behind; the registry has not been updated yet.
-                runCatching { env.deleteRemote(fileName) }
-                if (created) local.delete()
+                // Only a freshly created file is ours to remove; otherwise it is the live copy of this bundle.
+                if (created) {
+                    runCatching { env.deleteRemote(fileName) }
+                    local.delete()
+                }
                 throw e
             }
 
@@ -115,9 +118,20 @@ class BundleManager internal constructor(private val env: Env) {
                 targets = apps.filter { it.targets.isNotEmpty() }.associate { it.packageName to it.targets },
                 appIconColors = apps.mapNotNull { app -> app.appIconColor?.let { app.packageName to it } }.toMap(),
             )
-            // The new bundle is safely in place; now the renamed one can go.
-            replaced?.let { uninstall(it) }
-            env.writeRegistry(installed.filter { it.id != bundle.id } + bundle)
+            // One registry write swaps the renamed bundle for the new one, so readers never see neither.
+            try {
+                env.writeRegistry(installed.filter { it.id != bundle.id && it.id != replaced?.id } + bundle)
+            } catch (e: Throwable) {
+                // The old bundle stays registered and intact; drop the new copies that were never registered.
+                if (created) {
+                    runCatching { env.deleteRemote(fileName) }
+                    local.delete()
+                    loadedApps.remove(fileName)
+                }
+                throw e
+            }
+            // Only now, with the new bundle registered, can the renamed one's files go.
+            replaced?.let { deleteFiles(it.fileName) }
             if (previous != null && previous.fileName != fileName) deleteFiles(previous.fileName)
             bundle
         } finally {

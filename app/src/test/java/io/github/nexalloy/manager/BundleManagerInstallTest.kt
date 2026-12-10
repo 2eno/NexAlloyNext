@@ -25,14 +25,17 @@ class BundleManagerInstallTest {
         val manifests = mutableMapOf<String, BundleManifest>() // keyed by apk content
         var failLoad = false
         var failPublish = false
+        var failWrite = false
         /** Whether the local file existed as a complete file when the loader saw it. */
         var localSeenByLoader: List<String> = emptyList()
 
         override fun readRegistry() = registry.toList()
-        override fun writeRegistry(bundles: List<InstalledBundle>) { registry.clear(); registry.addAll(bundles) }
+        override fun writeRegistry(bundles: List<InstalledBundle>) {
+            if (failWrite) throw java.io.IOException("prefs")
+            registry.clear(); registry.addAll(bundles) }
         override fun readManifest(apk: File) = manifests.getValue(apk.readText())
         override fun loadBundle(apk: File, entryClass: String): List<AppPatchInfo> {
-            localSeenByLoader = apk.parentFile.list()!!.toList()
+            localSeenByLoader = apk.parentFile!!.list()!!.toList()
             if (failLoad) throw IllegalStateException("bad entry class")
             return emptyList()
         }
@@ -89,6 +92,13 @@ class BundleManagerInstallTest {
         assertEquals(listOf(old), env.registry)
         assertTrue(File(env.localDir, old.fileName).exists())
         assertTrue(env.remote.containsKey(old.fileName))
+    }
+
+    @Test
+    fun failingRegistryWriteKeepsPreviousBundleAndCleansUpNewFiles() {
+        val env = FakeEnv(); val old = setup(env); env.failWrite = true
+        assertFailsWith<java.io.IOException> { BundleManager(env).installNew() }
+        assertOldIntact(env, old)
     }
 
     @Test
