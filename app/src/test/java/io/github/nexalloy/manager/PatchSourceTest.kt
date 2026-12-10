@@ -120,6 +120,105 @@ class PatchSourceTest {
     }
 
     @Test
+    fun parseGitHubReleases_draftWithBundleSkipped() {
+        val json = githubJson("""
+            [
+              {
+                "tag_name": "v2.0.0-draft",
+                "draft": true,
+                "prerelease": false,
+                "body": "Draft with bundle",
+                "html_url": "https://github.com/owner/repo/releases/tag/v2.0.0-draft",
+                "assets": [
+                  { "name": "draft.nxb", "browser_download_url": "https://example.com/draft.nxb" }
+                ]
+              },
+              {
+                "tag_name": "v1.0.0",
+                "draft": false,
+                "prerelease": false,
+                "body": "Published",
+                "html_url": "https://github.com/owner/repo/releases/tag/v1.0.0",
+                "assets": [
+                  { "name": "bundle.nxb", "browser_download_url": "https://example.com/bundle.nxb" }
+                ]
+              }
+            ]
+        """.trimIndent()
+        )
+        val release = SourceClient.parseGitHubReleases(json, "owner/repo", false)
+        assertEquals("v1.0.0", release.version)
+        assertEquals(1, release.bundles.size)
+    }
+
+    @Test
+    fun parseGitHubReleases_prereleaseFilterWithMixedStableAndPrerelease() {
+        val json = githubJson("""
+            [
+              {
+                "tag_name": "v2.0.0-beta",
+                "draft": false,
+                "prerelease": true,
+                "body": "Beta",
+                "html_url": "https://github.com/owner/repo/releases/tag/v2.0.0-beta",
+                "assets": [
+                  { "name": "beta.nxb", "browser_download_url": "https://example.com/beta.nxb" }
+                ]
+              },
+              {
+                "tag_name": "v1.0.0",
+                "draft": false,
+                "prerelease": false,
+                "body": "Stable",
+                "html_url": "https://github.com/owner/repo/releases/tag/v1.0.0",
+                "assets": [
+                  { "name": "stable.nxb", "browser_download_url": "https://example.com/stable.nxb" }
+                ]
+              }
+            ]
+        """.trimIndent()
+        )
+        // Without prerelease flag, the prerelease is skipped in the loop
+        val releaseDefault = SourceClient.parseGitHubReleases(json, "owner/repo", false)
+        assertEquals("v1.0.0", releaseDefault.version)
+    }
+
+    @Test
+    fun parseGitHubReleases_prereleaseFlagWithStableAvailable() {
+        val json = githubJson("""
+            [
+              {
+                "tag_name": "v2.0.0",
+                "draft": false,
+                "prerelease": true,
+                "body": "Pre-release",
+                "html_url": "https://github.com/owner/repo/releases/tag/v2.0.0",
+                "assets": [
+                  { "name": "alpha.nxb", "browser_download_url": "https://example.com/alpha.nxb" }
+                ]
+              },
+              {
+                "tag_name": "v1.0.0",
+                "draft": false,
+                "prerelease": false,
+                "body": "Stable",
+                "html_url": "https://github.com/owner/repo/releases/tag/v1.0.0",
+                "assets": [
+                  { "name": "stable.nxb", "browser_download_url": "https://example.com/stable.nxb" }
+                ]
+              }
+            ]
+        """.trimIndent()
+        )
+        // Without prerelease flag, stable release is returned
+        val releaseDefault = SourceClient.parseGitHubReleases(json, "owner/repo", false)
+        assertEquals("v1.0.0", releaseDefault.version)
+        // With prerelease=true and prerelease listed first, it is returned first
+        val releasePrerelease = SourceClient.parseGitHubReleases(json, "owner/repo", true)
+        assertEquals("v2.0.0", releasePrerelease.version)
+    }
+
+    @Test
     fun parseGitHubReleases_noNxbAsset_throws() {
         val json = githubJson("""
             [
@@ -143,7 +242,7 @@ class PatchSourceTest {
     }
 
     @Test
-    fun parseGitHubReleases_malformedAssetMissingName() {
+    fun parseGitHubReleases_malformedAssetMissingName_skipped() {
         val json = githubJson("""
             [
               {
@@ -160,15 +259,15 @@ class PatchSourceTest {
             ]
         """.trimIndent()
         )
-        val exc = assertFailsWith<SourceException> {
-            SourceClient.parseGitHubReleases(json, "owner/repo", false)
-        }
-        // Should be SourceException, not raw JSONException
-        assertTrue(exc.message!!.contains("Malformed asset entry"))
+        // Malformed asset (missing name) is silently skipped; valid bundle still found
+        val release = SourceClient.parseGitHubReleases(json, "owner/repo", false)
+        assertEquals("v1.0.0", release.version)
+        assertEquals(1, release.bundles.size)
+        assertEquals("valid.nxb", release.bundles[0].first)
     }
 
     @Test
-    fun parseGitHubReleases_malformedAssetMissingDownloadUrl() {
+    fun parseGitHubReleases_malformedAssetMissingDownloadUrl_skipped() {
         val json = githubJson("""
             [
               {
@@ -184,10 +283,92 @@ class PatchSourceTest {
             ]
         """.trimIndent()
         )
+        // Malformed .nxb asset (no URL) is silently skipped → no valid bundles
         val exc = assertFailsWith<SourceException> {
             SourceClient.parseGitHubReleases(json, "owner/repo", false)
         }
-        assertTrue(exc.message!!.contains("Malformed asset entry"))
+        assertTrue(exc.message!!.contains("contains a .nxb"))
+    }
+
+    @Test
+    fun parseGitHubReleases_nonNxbAssetMissingUrl_doesNotThrow() {
+        val json = githubJson("""
+            [
+              {
+                "tag_name": "v1.0.0",
+                "draft": false,
+                "prerelease": false,
+                "body": "Release with mixed assets",
+                "html_url": "https://github.com/owner/repo/releases/tag/v1.0.0",
+                "assets": [
+                  { "name": "bundle.nxb", "browser_download_url": "https://example.com/bundle.nxb" },
+                  { "name": "checksums.txt" }
+                ]
+              }
+            ]
+        """.trimIndent()
+        )
+        // Non-.nxb asset without URL must not break the whole release
+        val release = SourceClient.parseGitHubReleases(json, "owner/repo", false)
+        assertEquals("v1.0.0", release.version)
+        assertEquals(1, release.bundles.size)
+    }
+
+    @Test
+    fun parseGitHubReleases_onlyMalformedNxbFallsToNextRelease() {
+        val json = githubJson("""
+            [
+              {
+                "tag_name": "v2.0.0",
+                "draft": false,
+                "prerelease": false,
+                "body": "Malformed only",
+                "html_url": "https://github.com/owner/repo/releases/tag/v2.0.0",
+                "assets": [
+                  { "name": "broken.nxb" }
+                ]
+              },
+              {
+                "tag_name": "v1.0.0",
+                "draft": false,
+                "prerelease": false,
+                "body": "Good release",
+                "html_url": "https://github.com/owner/repo/releases/tag/v1.0.0",
+                "assets": [
+                  { "name": "bundle.nxb", "browser_download_url": "https://example.com/bundle.nxb" }
+                ]
+              }
+            ]
+        """.trimIndent()
+        )
+        // v2.0.0 has only malformed .nxb → skipped; falls through to v1.0.0
+        val release = SourceClient.parseGitHubReleases(json, "owner/repo", false)
+        assertEquals("v1.0.0", release.version)
+        assertEquals(1, release.bundles.size)
+    }
+
+    @Test
+    fun parseGitHubReleases_nonObjectAssetElement_skipped() {
+        val json = githubJson("""
+            [
+              {
+                "tag_name": "v1.0.0",
+                "draft": false,
+                "prerelease": false,
+                "body": "Non-object in assets",
+                "html_url": "https://github.com/owner/repo/releases/tag/v1.0.0",
+                "assets": [
+                  "not-an-object",
+                  { "name": "bundle.nxb", "browser_download_url": "https://example.com/bundle.nxb" }
+                ]
+              }
+            ]
+        """.trimIndent()
+        )
+        // Non-object element in assets array must not throw raw JSONException
+        val release = SourceClient.parseGitHubReleases(json, "owner/repo", false)
+        assertEquals("v1.0.0", release.version)
+        assertEquals(1, release.bundles.size)
     }
 
     @Test

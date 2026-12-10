@@ -117,13 +117,14 @@ object SourceClient {
 
     /**
      * Parse a GitHub releases API JSON response and extract the latest release containing
-     * [.nxb] patch bundles.
+     * `.nxb` patch bundles.
      *
      * Skips drafts, filters for releases that have at least one `.nxb` asset, applies the
      * prerelease fallback logic, and returns a [SourceRelease] with the bundle details.
+     * Malformed asset entries (missing name, missing download URL, or non-object elements)
+     * are silently skipped — matching the policy in [hasNxbAsset].
      *
-     * @throws SourceException if the JSON is invalid, no valid release is found, or an asset
-     *   entry is malformed (missing `name` or `browser_download_url`).
+     * @throws SourceException if the JSON is invalid or no valid release is found.
      */
     fun parseGitHubReleases(releasesJson: String, repository: String, includePrerelease: Boolean): SourceRelease {
         val releases: JSONArray
@@ -141,7 +142,7 @@ object SourceClient {
         val allowPrerelease = includePrerelease || candidates.none { !it.optBoolean("prerelease") }
         for (release in candidates) {
             if (release.optBoolean("prerelease") && !allowPrerelease) continue
-            val bundles = parseNxbBundles(release)
+            val bundles = parseNxbBundles(release, repository)
             if (bundles.isEmpty()) continue
             return SourceRelease(
                 version = release.getString("tag_name"),
@@ -172,19 +173,19 @@ object SourceClient {
     }
 
     /** Parses `.nxb` assets from a release JSON object into bundle pairs (name, downloadUrl). */
-    private fun parseNxbBundles(release: JSONObject): List<Pair<String, String>> {
+    private fun parseNxbBundles(release: JSONObject, repository: String): List<Pair<String, String>> {
         val assets = release.optJSONArray("assets") ?: return emptyList()
         val bundles = mutableListOf<Pair<String, String>>()
         for (i in 0 until assets.length()) {
-            val entry = assets.getJSONObject(i)
             try {
-                val name = entry.getString("name")
-                val downloadUrl = entry.getString("browser_download_url")
-                if (name.endsWith(BUNDLE_EXTENSION)) {
-                    bundles.add(name to downloadUrl)
-                }
+                val entry = assets.getJSONObject(i)
+                val name = runCatching { entry.getString("name") }.getOrNull() ?: continue
+                if (!name.endsWith(BUNDLE_EXTENSION)) continue
+                val downloadUrl = runCatching { entry.getString("browser_download_url") }.getOrNull()
+                    ?: continue
+                bundles.add(name to downloadUrl)
             } catch (e: Exception) {
-                throw SourceException("Malformed asset entry in release of $release: ${e.message}")
+                // Skip any asset entry that cannot be processed — same policy as hasNxbAsset
             }
         }
         return bundles
