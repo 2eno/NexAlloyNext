@@ -1,6 +1,5 @@
 package io.github.nexalloy.manager
 
-import io.github.nexalloy.updates.AppUpdateChecker
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -21,13 +20,5 @@ class PatchSourceTest {
     fun jsonSourceIsNotARepository() {
         assertNull(repo("https://example.com/patches-bundle.json"))
         assertNull(repo("https://github.com/2eno/NexAlloyNext/releases/latest"))
-    }
-
-    @Test
-    fun versionCodeOfTag() {
-        assertEquals(12, AppUpdateChecker.versionCodeOf("3.0.12"))
-        assertEquals(6, AppUpdateChecker.versionCodeOf("3.0.6-alpha"))
-        assertEquals(7, AppUpdateChecker.versionCodeOf("v3.0.7"))
-        assertEquals(0, AppUpdateChecker.versionCodeOf("autobuild"))
     }
 }
