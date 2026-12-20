@@ -5,6 +5,7 @@ import io.github.nexalloy.core.BuildConfig
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
 import java.util.UUID
 
@@ -48,7 +49,7 @@ data class PatchSource(
         )
 
         fun create(name: String, url: String, prerelease: Boolean = false) =
-            PatchSource(UUID.randomUUID().toString(), name, url.trim(), prerelease)
+            PatchSource(UUID.randomUUID().toString(), name, url.trim().also { SourceClient.requireHttps(it) }, prerelease)
 
         /** The NexAlloy Patches and 2eno Patches bundles. */
         val default = PatchSource(
@@ -151,9 +152,22 @@ object SourceClient {
     fun get(url: String): String =
         open(url, SizeLimits.MAX_JSON_BYTES).inputStream.use { it.readTextLimited(SizeLimits.MAX_JSON_BYTES, url) }
 
-    /** Opens [url]; rejects responses whose declared Content-Length exceeds [maxBytes]. */
+    /**
+     * Rejects every URL with an explicit scheme other than https. Scheme-less input such as the
+     * `owner/repo` shorthand is left alone, it only ever resolves to https://github.com.
+     */
+    fun requireHttps(url: String) {
+        val trimmed = url.trim()
+        if (trimmed.contains("://") || trimmed.startsWith("//")) {
+            val scheme = runCatching { URI(trimmed).scheme }.getOrNull()
+            if (!"https".equals(scheme, ignoreCase = true)) throw SourceException("Only https:// URLs are allowed: $url")
+        }
+    }
+
+    /** Opens [url] (https only); rejects responses whose declared Content-Length exceeds [maxBytes]. */
     fun open(url: String, maxBytes: Long = SizeLimits.MAX_BUNDLE_BYTES): HttpURLConnection {
-        val connection = URL(url).openConnection() as HttpURLConnection
+        if (!url.trim().startsWith("https://", ignoreCase = true)) throw SourceException("Only https:// URLs are allowed: $url")
+        val connection = URL(url.trim()).openConnection() as HttpURLConnection
         connection.connectTimeout = 15_000
         connection.readTimeout = 30_000
         connection.setRequestProperty("User-Agent", "NexAlloy/${BuildConfig.VERSION_NAME}")
