@@ -22,7 +22,7 @@ class UpdateWorker(context: Context, params: WorkerParameters) : CoroutineWorker
 
         if (settings.notifyAppUpdates) {
             runCatching { AppUpdateChecker.latest() }.getOrNull()
-                ?.takeIf { it.isNewer && settings.lastNotified(KEY_APP) != it.tag }
+                ?.takeIf { UpdateDecisions.shouldNotifyApp(it, settings.lastNotified(KEY_APP)) }
                 ?.let { release ->
                     UpdateNotifications.appUpdate(context, release)
                     settings.setLastNotified(KEY_APP, release.tag)
@@ -35,7 +35,7 @@ class UpdateWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                 .mapNotNull { source ->
                     val release = runCatching { SourceClient.latestRelease(source) }.getOrNull() ?: return@mapNotNull null
                     val key = "source_${source.id}"
-                    if (release.version == source.installedVersion || settings.lastNotified(key) == release.version) {
+                    if (!UpdateDecisions.shouldNotifySource(source.installedVersion, release.version, settings.lastNotified(key))) {
                         return@mapNotNull null
                     }
                     settings.setLastNotified(key, release.version)
