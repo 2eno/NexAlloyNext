@@ -252,6 +252,15 @@ The [FingerprintCompat.kt](patcher/src/main/java/io/github/nexalloy/morphe/Finge
     }
     ```
 
+## Updating DexKit
+
+`libs/dexkit-android.aar` (and `libs/dexkit-android-sources.jar`) are vendored, so Dependabot cannot update them.
+The build only uses these vendored files (`:dexkit-android@aar` in `patcher/build.gradle.kts`); a Dependabot bump of the
+`dexkit` entry in `gradle/libs.versions.toml` does not change the DexKit that is built.
+To bump the vendored copy, build or download the new DexKit AAR (the fork with instruction operand introspection),
+replace both files in `libs/` under the same names, then run `./gradlew test` and check that the fingerprints in your
+bundles still resolve. Check the DexKit release notes for API changes first.
+
 ## Releasing
 
 Push a tag `X.Y.Z` (Z is the module's `versionCode`), or `X.Y.Z-suffix` for a pre-release, or run the Release workflow
