@@ -93,6 +93,48 @@ class DependedHookFailedException(
 ) : Exception("Depended hook $subHookName failed.", exception)
 
 /**
+ * Bookkeeping for patch execution: every patch runs at most once, and a failed patch is remembered so
+ * that patches depending on it fail right away instead of running it (and logging its failure) again.
+ */
+internal class PatchTracker(
+    private val isEnabled: (Patch) -> Boolean,
+    private val runPatch: (Patch) -> Unit,
+    private val onFailure: (Throwable) -> Unit,
+) {
+    private val appliedPatches = mutableSetOf<Patch>()
+    private val failures = mutableMapOf<Patch, Throwable>()
+    val failedPatches = mutableListOf<Patch>()
+
+    fun execute(patches: Array<Patch>) {
+        patches.forEach { hook ->
+            if (hook in appliedPatches || hook in failures) return@forEach
+            if (!isEnabled(hook)) return@forEach
+            runOnce(hook)
+        }
+    }
+
+    fun dependsOn(vararg patches: Patch) {
+        patches.forEach { hook ->
+            if (hook in appliedPatches) return@forEach
+            failures[hook]?.let { throw DependedHookFailedException(hook.name, it) }
+            runOnce(hook)
+            failures[hook]?.let { throw DependedHookFailedException(hook.name, it) }
+        }
+    }
+
+    /** Runs [hook] and records the outcome; failures are logged and recorded, never thrown. */
+    private fun runOnce(hook: Patch) {
+        runCatching { runPatch(hook) }.onSuccess {
+            appliedPatches.add(hook)
+        }.onFailure { err ->
+            onFailure(err)
+            failures[hook] = err
+            failedPatches.add(hook)
+        }
+    }
+}
+
+/**
  * Applies the patches of one [PatchBundle] to the hooked app.
  *
  * Patches run as extension functions of this class, so everything here is available inside `patch { }`.
@@ -109,34 +151,19 @@ class PatchExecutor(
 
     private val patchPreferences = xposed.getRemotePreferences(lpparam.packageName)
 
-    private val appliedPatches = mutableSetOf<Patch>()
-    internal val failedPatches = mutableListOf<Patch>()
+    private val tracker = PatchTracker(
+        isEnabled = { patchPreferences.getBoolean(patchPreferenceKey(bundle.id, it.name), it.use) },
+        runPatch = { it.run(this) },
+        onFailure = { XposedBridge.log(it) },
+    )
 
-    internal fun executePatches(patches: Array<Patch>) {
-        patches.forEach { hook ->
-            if (appliedPatches.contains(hook)) return@forEach
-            if (!patchPreferences.getBoolean(patchPreferenceKey(bundle.id, hook.name), hook.use)) return@forEach
-            runCatching { hook.run(this) }.onFailure { err ->
-                XposedBridge.log(err)
-                failedPatches.add(hook)
-            }.onSuccess {
-                appliedPatches.add(hook)
-            }
-        }
-    }
+    internal val failedPatches get() = tracker.failedPatches
+
+    internal fun executePatches(patches: Array<Patch>) = tracker.execute(patches)
 
     internal fun closeDexKit() = dexkit.close()
 
-    fun dependsOn(vararg patches: Patch) {
-        patches.forEach { hook ->
-            if (appliedPatches.contains(hook)) return@forEach
-            runCatching { (hook.run(this)) }.onFailure { err ->
-                throw DependedHookFailedException(hook.name, err)
-            }.onSuccess {
-                appliedPatches.add(hook)
-            }
-        }
-    }
+    fun dependsOn(vararg patches: Patch) = tracker.dependsOn(*patches)
 
     val KProperty0<FindMethodFunc>.dexMethod
         get() = getDexMethod(this.name, this.get())
