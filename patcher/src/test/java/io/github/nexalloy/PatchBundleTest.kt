@@ -1,6 +1,7 @@
 package io.github.nexalloy
 
 import kotlin.test.Test
+import kotlin.test.assertFailsWith
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
@@ -62,5 +63,16 @@ class PatchBundleTest {
         assertEquals("n", p.name)
         assertEquals("d", p.description)
         assertFalse(p.use)
+    }
+
+    @Test
+    fun `checkNotNull throws with fingerprint key in message`() {
+        // Simulates the pattern used in PatchExecutor.get*Dex*DirectOrNull checks.
+        val fingerprintKey = "com.example.MyClass"
+        val result: String? = null
+        val ex = assertFailsWith<IllegalStateException> {
+            checkNotNull(result) { "Fingerprint not found: $fingerprintKey" }
+        }
+        assertTrue(ex.message!!.contains(fingerprintKey), "Error message should name the fingerprint key")
     }
 }
