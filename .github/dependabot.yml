@@ -5,3 +5,17 @@ updates:
     schedule:
       interval: "weekly"
 
+  # Root build: version catalog (gradle/libs.versions.toml), plugins and the Gradle wrapper.
+  # build-logic reads the same catalog, so it is covered here too.
+  - package-ecosystem: "gradle"
+    directories:
+      - "/"
+      - "/build-logic"
+      - "/template"
+    schedule:
+      interval: "weekly"
+    groups:
+      gradle-minor-patch:
+        update-types:
+          - "minor"
+          - "patch"
