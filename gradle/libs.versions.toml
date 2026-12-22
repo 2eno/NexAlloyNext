@@ -17,7 +17,7 @@ fuel = "3.0.0-alpha04"
 junit = "6.1.0"
 jadx = "1.5.5"
 slf4j = "2.0.18"
-flatbuffers = "23.5.26"
+flatbuffers = "25.2.10"
 
 androidx-javascriptengine = "1.1.0"
 protobuf = "0.10.0"
