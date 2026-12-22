@@ -244,15 +244,21 @@ class PatchExecutor(
 
     private inline fun getDexClass(
         key: String, crossinline findFunc: DexKitBridge.() -> ClassData
-    ): DexClass = dexkit.getClassDirectOrNull(key, wrapFind(key, findFunc) { it.descriptor })!!
+    ): DexClass = checkNotNull(dexkit.getClassDirectOrNull(key, wrapFind(key, findFunc) { it.descriptor })) {
+        "Fingerprint not found: $key"
+    }
 
     private inline fun getDexMethod(
         key: String, crossinline findFunc: DexKitBridge.() -> MethodData
-    ): DexMethod = dexkit.getMethodDirectOrNull(key, wrapFind(key, findFunc) { it.descriptor })!!
+    ): DexMethod = checkNotNull(dexkit.getMethodDirectOrNull(key, wrapFind(key, findFunc) { it.descriptor })) {
+        "Fingerprint not found: $key"
+    }
 
     private inline fun getDexField(
         key: String, crossinline findFunc: DexKitBridge.() -> FieldData
-    ): DexField = dexkit.getFieldDirectOrNull(key, wrapFind(key, findFunc) { it.descriptor })!!
+    ): DexField = checkNotNull(dexkit.getFieldDirectOrNull(key, wrapFind(key, findFunc) { it.descriptor })) {
+        "Fingerprint not found: $key"
+    }
 
     private inline fun getDexMethods(
         key: String, crossinline findFunc: DexKitBridge.() -> List<MethodData>
