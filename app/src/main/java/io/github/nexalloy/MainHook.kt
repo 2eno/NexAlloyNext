@@ -23,8 +23,6 @@ import java.io.FileInputStream
 
 class MainHook : XposedModule() {
     private var targetPackageName: String? = null
-    @Volatile
-    private var _registryReadFailed = false
 
     override fun onPackageReady(param: PackageReadyParam) {
         if (!param.isFirstPackage) return

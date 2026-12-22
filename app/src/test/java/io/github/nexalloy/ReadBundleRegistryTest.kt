@@ -42,14 +42,6 @@ class ReadBundleRegistryTest {
         assertEquals(1, log.size)
     }
 
-    @Test
-    fun failedReadReturnsEmptyList() {
-        val log = mutableListOf<Throwable>()
-        readBundleRegistry({ throw RuntimeException("boom") }, log::add)
-        // Verify empty result is correct type (not null)
-        assertTrue { true }
-    }
-
     /** Minimal InstalledBundle stub for test. */
     private fun Bundle(id: String) = io.github.nexalloy.core.InstalledBundle(
         id = id, name = "N $id", version = "1.0", versionCode = 1, author = "a", description = "d",
