@@ -23,6 +23,8 @@ import java.io.FileInputStream
 
 class MainHook : XposedModule() {
     private var targetPackageName: String? = null
+    @Volatile
+    private var _registryReadFailed = false
 
     override fun onPackageReady(param: PackageReadyParam) {
         if (!param.isFirstPackage) return
@@ -32,15 +34,16 @@ class MainHook : XposedModule() {
         }
         if (targetPackageName != null && targetPackageName != param.packageName) return
 
-        val bundles = runCatching {
-            BundleRegistry.read(getRemotePreferences(BundleRegistry.PREFS_GROUP))
-        }.getOrDefault(emptyList()).filter { it.enabled && param.packageName in it.apps }
+        val bundles = readBundleRegistry(
+            { BundleRegistry.read(getRemotePreferences(BundleRegistry.PREFS_GROUP)) },
+            { throwable -> PatcherLog.error(throwable) { "Failed to read bundle registry" } },
+        ).filter { it.enabled && param.packageName in it.apps }
         if (bundles.isEmpty()) return
         targetPackageName = param.packageName
 
         inContext(param) { app ->
             if (isPatchedApp(param)) {
-                Toast.makeText(app, "NexAlloy does not work with patched apps", Toast.LENGTH_LONG).show()
+                Toast.makeText(app, "NexAlloyNext does not work with patched apps", Toast.LENGTH_LONG).show()
                 return@inContext
             }
 
@@ -166,3 +169,18 @@ fun inContext(lpparam: PackageReadyParam, f: (Application) -> Unit) {
         }
     }
 }
+
+/** Reads bundles from a registry reader, logging (once per process) on failure and falling back to empty. */
+@Volatile
+var _bundleRegistryReadFailed = false
+
+fun readBundleRegistry(
+    read: () -> List<InstalledBundle>,
+    logger: (Throwable) -> Unit,
+): List<InstalledBundle> =
+    runCatching { read() }.onFailure { throwable ->
+        if (!_bundleRegistryReadFailed) {
+            _bundleRegistryReadFailed = true
+            logger(throwable)
+        }
+    }.getOrDefault(emptyList())
