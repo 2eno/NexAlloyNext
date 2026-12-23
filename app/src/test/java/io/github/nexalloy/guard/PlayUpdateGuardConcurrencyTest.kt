@@ -4,12 +4,16 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
 import io.github.nexalloy.updates.AppSettings
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 class PlayUpdateGuardConcurrencyTest {
@@ -21,6 +25,10 @@ class PlayUpdateGuardConcurrencyTest {
         val maxRunning = AtomicInteger()
         private val running = AtomicInteger()
 
+        /** Counted down once a reinstall runs, which then waits for [finish]. */
+        val started = CountDownLatch(1)
+        var finish = CountDownLatch(0)
+
         override fun isInstalled(packageName: String) = true
         override fun installerOf(packageName: String) = installer
         override fun versionName(packageName: String) = "1.0"
@@ -29,6 +37,8 @@ class PlayUpdateGuardConcurrencyTest {
         override fun runAsUid(uid: Int, command: String, timeoutSeconds: Long): RootShell.Result {
             reinstalls.incrementAndGet()
             maxRunning.accumulateAndGet(running.incrementAndGet(), ::maxOf)
+            started.countDown()
+            finish.await(5, TimeUnit.SECONDS)
             Thread.sleep(200)
             installer = command.substringAfter("pm install -r -i ").substringBefore(' ')
             running.decrementAndGet()
@@ -41,6 +51,7 @@ class PlayUpdateGuardConcurrencyTest {
         override fun getString(key: String, defValue: String?) = values[key] as String? ?: defValue
         override fun getBoolean(key: String, defValue: Boolean) = values[key] as Boolean? ?: defValue
         override fun edit(): SharedPreferences.Editor = object : SharedPreferences.Editor by unused() {
+            override fun putString(key: String, value: String?) = apply { values[key] = value }
             override fun putBoolean(key: String, value: Boolean) = apply { values[key] = value }
             override fun apply() = Unit
         }
@@ -76,6 +87,23 @@ class PlayUpdateGuardConcurrencyTest {
         ).awaitAll()
 
         assertEquals(1, device.maxRunning.get())
+        assertEquals(2, device.reinstalls.get())
+    }
+
+    @Test
+    fun queuedChoiceSurvivesCancellationOfItsCaller() = runBlocking {
+        device.finish = CountDownLatch(1)
+        val running = async(Dispatchers.Default) { guard().lock(APP).getOrThrow() }
+        device.started.await()
+        // Returns once the release waits for the running reinstall.
+        val toggle = launch(start = CoroutineStart.UNDISPATCHED) { guard().choose(APP, locked = false) }
+
+        toggle.cancel()
+        device.finish.countDown()
+        running.await()
+        toggle.join()
+
+        assertEquals(PlayUpdateGuard.PLAY_STORE, device.installer)
         assertEquals(2, device.reinstalls.get())
     }
 

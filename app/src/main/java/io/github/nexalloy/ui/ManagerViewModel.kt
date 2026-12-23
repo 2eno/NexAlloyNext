@@ -314,9 +314,8 @@ class ManagerViewModel(application: Application) : AndroidViewModel(application)
 
     /** Locks or releases [packageName], and tells the user how it went. */
     suspend fun setGuard(packageName: String, locked: Boolean) {
-        settings.setGuardChoice(packageName, locked)
         val appName = _state.value.apps[packageName] ?: packageName
-        guard.apply(packageName).onSuccess {
+        guard.choose(packageName, locked).onSuccess {
             val pending = guard.supportedNewerVersion(packageName)
             when {
                 !locked -> message(R.string.guard_released_message, appName)

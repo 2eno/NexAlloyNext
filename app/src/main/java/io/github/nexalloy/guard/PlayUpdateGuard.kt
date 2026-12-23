@@ -5,6 +5,7 @@ import android.os.Build
 import io.github.nexalloy.ui.screens.compareVersions
 import io.github.nexalloy.updates.AppSettings
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -115,6 +116,16 @@ class PlayUpdateGuard internal constructor(private val device: Device, private v
                 if (status.locked) Result.success(Action.NONE)
                 else setInstaller(packageName, SHELL_PACKAGE).map { Action.LOCKED }
         }
+    }
+
+    /**
+     * Saves whether the user wants [packageName] locked and applies it. Runs to the end even if the caller is
+     * cancelled, e.g. as the user left the screen while this waits for another reinstall: the choice is saved, and
+     * [reapply] would never release an app.
+     */
+    suspend fun choose(packageName: String, locked: Boolean): Result<Action> = withContext(NonCancellable) {
+        settings.setGuardChoice(packageName, locked)
+        apply(packageName)
     }
 
     /** Locks [packageName]: the Play Store does not update it by itself. Restarts the app. */
