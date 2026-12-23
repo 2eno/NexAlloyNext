@@ -88,6 +88,18 @@ class XposedDexRemapperTest {
         assertEquals("LJqVep/oVJD/PFvPIBOUUCL/XposedBridge;", call.definingClass)
     }
 
+    /** Another process of the app may be remapping the same bundle at the same time. */
+    @Test
+    fun leavesTheTempFileOfAnotherWriterAlone() {
+        val dir = createTempDirectory().toFile()
+        val out = File(dir, "remapped.dex")
+        val other = File(dir, "remapped.dex.tmp").apply { writeText("half written") }
+
+        assertTrue(remapper.remap(apk(dir), out))
+
+        assertEquals("half written", other.readText())
+    }
+
     @Test
     fun nothingToRemap() {
         val dir = createTempDirectory().toFile()

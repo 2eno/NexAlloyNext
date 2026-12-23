@@ -16,6 +16,8 @@ import io.github.nexalloy.core.BundleRegistry
 import io.github.nexalloy.core.InstalledBundle
 import io.github.nexalloy.core.ModuleStatus
 import io.github.nexalloy.core.XposedDexRemapper
+import io.github.nexalloy.core.cleanBundleCache
+import io.github.nexalloy.core.copyToCache
 import io.github.nexalloy.morphe.ResourceFinder
 import io.github.nexalloy.morphe.resourceMappings
 import java.io.File
@@ -78,20 +80,13 @@ class MainHook : XposedModule() {
         activeBundles: List<InstalledBundle>,
     ): Pair<BundleInfo, Array<Patch>> {
         val dir = File(app.codeCacheDir, "nexalloy").apply { mkdirs() }
-        dir.listFiles()?.forEach { file ->
-            // Bundle APKs and the dex files remapped from them start with the bundle's file name.
-            if (activeBundles.none { file.name.startsWith(it.fileName) } || file.name.endsWith(".tmp")) file.delete()
-        }
+        cleanBundleCache(dir, activeBundles.map { it.fileName })
 
         val apk = File(dir, bundle.fileName)
         if (!apk.exists()) {
-            val tmp = File(dir, "${bundle.fileName}.tmp")
             openRemoteFile(bundle.fileName).use { pfd ->
-                FileInputStream(pfd.fileDescriptor).use { input ->
-                    tmp.outputStream().use { input.copyTo(it) }
-                }
+                FileInputStream(pfd.fileDescriptor).use { copyToCache(it, apk) }
             }
-            if (!tmp.renameTo(apk)) throw IllegalStateException("Cannot store bundle ${bundle.id}")
         }
 
         val manifest = BundleManifest.read(app.packageManager, apk)
