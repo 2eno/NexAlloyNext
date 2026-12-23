@@ -168,7 +168,7 @@ class ManagerViewModel(application: Application) : AndroidViewModel(application)
                     val bundles = release.bundles.map { bundle ->
                         SourceClient.open(bundle.url).inputStream.use { manager.install(it, source.id, bundle.sha256) }
                     }
-                    store.save(source.copy(installedVersion = release.version))
+                    store.update(source.id) { it.copy(installedVersion = release.version) }
                     release to bundles
                 }
             }
@@ -227,8 +227,8 @@ class ManagerViewModel(application: Application) : AndroidViewModel(application)
     fun uninstall(bundle: InstalledBundle) {
         val manager = manager ?: return
         manager.uninstall(bundle)
-        store.all().find { it.id == bundle.sourceId }?.let { source ->
-            if (manager.installed.none { it.sourceId == source.id }) store.save(source.copy(installedVersion = null))
+        bundle.sourceId?.let { sourceId ->
+            if (manager.installed.none { it.sourceId == sourceId }) store.update(sourceId) { it.copy(installedVersion = null) }
         }
         refresh()
     }

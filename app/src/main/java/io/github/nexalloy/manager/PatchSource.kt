@@ -1,6 +1,7 @@
 package io.github.nexalloy.manager
 
 import android.content.Context
+import android.content.SharedPreferences
 import io.github.nexalloy.core.BuildConfig
 import org.json.JSONArray
 import org.json.JSONObject
@@ -73,22 +74,29 @@ class SourceRelease(
 data class SourceBundle(val fileName: String, val url: String, val sha256: String? = null)
 
 /** Persists the configured sources in the manager's own preferences. */
-class SourceStore(context: Context) {
-    private val prefs = context.getSharedPreferences("sources", Context.MODE_PRIVATE)
+class SourceStore(private val prefs: SharedPreferences) {
+    constructor(context: Context) : this(context.getSharedPreferences("sources", Context.MODE_PRIVATE))
 
     fun all(): List<PatchSource> {
         val raw = prefs.getString(KEY, null) ?: return listOf(PatchSource.default)
-        return runCatching {
-            val array = JSONArray(raw)
-            (0 until array.length()).map { PatchSource.fromJson(array.getJSONObject(it)) }
-        }.getOrDefault(listOf(PatchSource.default))
+        val array = runCatching { JSONArray(raw) }.getOrNull() ?: return listOf(PatchSource.default)
+        // A broken entry only drops itself, the other sources are kept.
+        val sources = (0 until array.length()).mapNotNull { i ->
+            runCatching { PatchSource.fromJson(array.getJSONObject(i)) }.getOrNull()
+        }
+        return if (sources.isEmpty() && array.length() > 0) listOf(PatchSource.default) else sources
     }
 
     fun get(id: String) = all().find { it.id == id }
 
-    fun save(source: PatchSource) = write(all().filter { it.id != source.id } + source)
+    fun save(source: PatchSource) = synchronized(lock) { write(all().filter { it.id != source.id } + source) }
 
-    fun remove(id: String) = write(all().filter { it.id != id })
+    fun remove(id: String) = synchronized(lock) { write(all().filter { it.id != id }) }
+
+    /** Changes the stored source [id]; does nothing if it has been removed meanwhile. */
+    fun update(id: String, transform: (PatchSource) -> PatchSource) = synchronized(lock) {
+        write(all().map { if (it.id == id) transform(it) else it })
+    }
 
     private fun write(sources: List<PatchSource>) {
         val array = JSONArray()
@@ -98,6 +106,9 @@ class SourceStore(context: Context) {
 
     private companion object {
         const val KEY = "sources"
+
+        /** Shared by all instances, as they read and write the same preferences. */
+        val lock = Any()
     }
 }
 
