@@ -172,11 +172,26 @@ object BundleResources {
     @get:RequiresApi(Build.VERSION_CODES.R)
     internal val loader by lazy {
         ResourcesLoader().apply {
-            paths.forEach { path ->
-                ParcelFileDescriptor.open(File(path), ParcelFileDescriptor.MODE_READ_ONLY).use {
-                    addProvider(ResourcesProvider.loadFromApk(it))
-                }
-            }
+            loadEach(
+                paths,
+                load = { path ->
+                    ParcelFileDescriptor.open(File(path), ParcelFileDescriptor.MODE_READ_ONLY).use {
+                        addProvider(ResourcesProvider.loadFromApk(it))
+                    }
+                },
+                onFailure = { path, e -> PatcherLog.error(e) { "Failed to load bundle resources: $path" } },
+            )
+        }
+    }
+}
+
+/** Calls [load] for every path. A failing path is reported to [onFailure] and does not stop the others. */
+internal fun loadEach(paths: List<String>, load: (String) -> Unit, onFailure: (String, Exception) -> Unit) {
+    paths.forEach { path ->
+        try {
+            load(path)
+        } catch (e: Exception) {
+            onFailure(path, e)
         }
     }
 }
