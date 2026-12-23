@@ -1,5 +1,7 @@
 package io.github.nexalloy
 
+import java.io.File
+
 /**
  * Version of the patcher API.
  *
@@ -60,3 +62,8 @@ class BundleInfo(
 
 /** Key in the per-app remote preferences that stores whether a patch is enabled. */
 fun patchPreferenceKey(bundleId: String, patchName: String) = "$bundleId/$patchName"
+
+/** Identifies the inputs of cached fingerprint matches; the cache is discarded when it changes. */
+internal fun cacheId(lastUpdateTime: Long, coreVersion: String, bundle: BundleInfo) =
+    // The installed file name contains a content hash, which changes even if the version does not.
+    "$lastUpdateTime-$coreVersion-${bundle.version}-${File(bundle.apkPath).name}"
