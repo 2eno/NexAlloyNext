@@ -92,6 +92,7 @@
 
     <string name="guard_title">Block Play Store updates</string>
     <string name="guard_not_installed">The app is not installed.</string>
+    <string name="guard_other_installer">Not installed by the Play Store, so it does not update this app by itself. NexAlloyNext leaves the app as it is.</string>
     <string name="guard_locked">Locked: the Play Store does not update this app by itself. Update it when the patches support a newer version.</string>
     <string name="guard_unlocked">The Play Store may update this app by itself. Locking needs root and reinstalls the app from its own APK, which restarts it; its data stays.</string>
     <string name="guard_locked_message">%1$s: Play Store updates are blocked</string>

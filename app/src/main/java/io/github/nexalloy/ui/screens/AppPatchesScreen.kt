@@ -161,6 +161,7 @@ fun AppPatchesScreen(viewModel: ManagerViewModel, packageName: String, navContro
                             Text(
                                 when {
                                     !status.installed -> stringResource(R.string.guard_not_installed)
+                                    !status.managed -> stringResource(R.string.guard_other_installer)
                                     wanted && version != null && !status.locked ->
                                         stringResource(R.string.guard_update_pending, version)
                                     status.locked -> stringResource(R.string.guard_locked)
@@ -168,9 +169,11 @@ fun AppPatchesScreen(viewModel: ManagerViewModel, packageName: String, navContro
                                 }
                             )
                         },
-                        trailingContent = { Switch(checked = wanted, onCheckedChange = ::toggle, enabled = status.installed) },
+                        trailingContent = {
+                            Switch(checked = wanted && status.managed, onCheckedChange = ::toggle, enabled = status.managed)
+                        },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                        modifier = Modifier.clickable(enabled = status.installed) { toggle(!wanted) },
+                        modifier = Modifier.clickable(enabled = status.managed) { toggle(!wanted) },
                     )
                 }
                 item {
