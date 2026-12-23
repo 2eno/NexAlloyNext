@@ -56,8 +56,12 @@ object RootShell {
         Runner({ listOf("su", "-c", it, uid.toString()) }, { null }),
         Runner({ listOf("su", uid.toString()) }, { it }),
         Runner({ listOf("su", "-u", uid.toString(), "-c", it) }, { null }),
-        Runner({ listOf("su", "-c", "setpriv --reuid=$uid --regid=$uid --clear-groups $it") }, { null }),
+        // setpriv only applies to the one command it starts, so the whole script needs its own shell.
+        Runner({ listOf("su", "-c", "setpriv --reuid=$uid --regid=$uid --clear-groups sh -c ${quote(it)}") }, { null }),
     )
+
+    /** [text] as a single word of a shell command. */
+    internal fun quote(text: String) = "'" + text.replace("'", "'\\''") + "'"
 
     /** The first candidate whose `id -u` is [uid], or null if [uid] cannot be reached. */
     private fun detect(uid: Int, executor: Executor): Runner? = candidates(uid).firstOrNull { runner ->

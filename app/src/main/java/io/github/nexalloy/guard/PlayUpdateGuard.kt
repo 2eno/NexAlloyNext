@@ -213,12 +213,10 @@ class PlayUpdateGuard internal constructor(private val device: Device, private v
                 "rm -rf $STAGING_DIR",
                 "mkdir -p $STAGING_DIR || exit 1",
                 "trap 'rm -rf $STAGING_DIR' EXIT",
-                apks.zip(copies).joinToString(" && ") { (apk, copy) -> "cp ${quote(apk)} $copy" } + " || exit 1",
+                apks.zip(copies).joinToString(" && ") { (apk, copy) -> "cp ${RootShell.quote(apk)} $copy" } + " || exit 1",
                 "pm install -r -i $installer ${copies.joinToString(" ")}",
             ).joinToString("; ")
         }
-
-        private fun quote(path: String) = "'" + path.replace("'", "'\\''") + "'"
 
         /** The adb shell package, used as the installer of a locked app. Platform-signed, so the shell user can set it. */
         const val SHELL_PACKAGE = "com.android.shell"
