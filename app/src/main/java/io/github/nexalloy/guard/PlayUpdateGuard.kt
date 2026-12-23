@@ -5,6 +5,9 @@ import android.os.Build
 import io.github.nexalloy.ui.screens.compareVersions
 import io.github.nexalloy.updates.AppSettings
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.IOException
 
@@ -21,7 +24,47 @@ import java.io.IOException
  * `pm set-installer` cannot do this: it requires the caller to share a signature with the old installer, which
  * for apps from the Play Store only Google's own apps do.
  */
-class PlayUpdateGuard(private val context: Context, private val settings: AppSettings) {
+class PlayUpdateGuard internal constructor(private val device: Device, private val settings: AppSettings) {
+
+    constructor(context: Context, settings: AppSettings) : this(AndroidDevice(context), settings)
+
+    /** The package manager and root shell the guard works with, replaceable in tests. */
+    internal interface Device {
+        fun isInstalled(packageName: String): Boolean
+        fun installerOf(packageName: String): String?
+        fun versionName(packageName: String): String?
+
+        /** The APK paths of an installed app, base first, then splits. */
+        fun apks(packageName: String): List<String>
+
+        /** See [RootShell.runAsUid]. */
+        fun runAsUid(uid: Int, command: String, timeoutSeconds: Long): RootShell.Result
+    }
+
+    private class AndroidDevice(private val context: Context) : Device {
+        override fun isInstalled(packageName: String) =
+            runCatching { context.packageManager.getPackageInfo(packageName, 0) }.isSuccess
+
+        override fun installerOf(packageName: String): String? = runCatching {
+            val pm = context.packageManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                pm.getInstallSourceInfo(packageName).installingPackageName
+            } else {
+                @Suppress("DEPRECATION") pm.getInstallerPackageName(packageName)
+            }
+        }.getOrNull()
+
+        override fun versionName(packageName: String): String? =
+            runCatching { context.packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull()
+
+        override fun apks(packageName: String): List<String> {
+            val info = context.packageManager.getApplicationInfo(packageName, 0)
+            return listOf(info.sourceDir) + info.splitSourceDirs.orEmpty()
+        }
+
+        override fun runAsUid(uid: Int, command: String, timeoutSeconds: Long) =
+            RootShell.runAsUid(uid, command, timeoutSeconds)
+    }
 
     /** Where an app stands. */
     class Status(val installed: Boolean, val installer: String?, val locked: Boolean)
@@ -30,17 +73,9 @@ class PlayUpdateGuard(private val context: Context, private val settings: AppSet
     enum class Action { NONE, LOCKED, RELEASED, UPDATE_ALLOWED }
 
     /** The package that installed [packageName], or null. */
-    fun installerOf(packageName: String): String? = runCatching {
-        val pm = context.packageManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            pm.getInstallSourceInfo(packageName).installingPackageName
-        } else {
-            @Suppress("DEPRECATION") pm.getInstallerPackageName(packageName)
-        }
-    }.getOrNull()
+    fun installerOf(packageName: String): String? = device.installerOf(packageName)
 
-    fun isInstalled(packageName: String) =
-        runCatching { context.packageManager.getPackageInfo(packageName, 0) }.isSuccess
+    fun isInstalled(packageName: String) = device.isInstalled(packageName)
 
     fun status(packageName: String): Status {
         val installed = isInstalled(packageName)
@@ -58,8 +93,7 @@ class PlayUpdateGuard(private val context: Context, private val settings: AppSet
     /** The recommended version of [packageName] if it is newer than the installed one, which the Play Store may install. */
     fun supportedNewerVersion(packageName: String): String? {
         val recommended = settings.recommendedVersions[packageName] ?: return null
-        val installed = runCatching { context.packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull()
-            ?: return null
+        val installed = device.versionName(packageName) ?: return null
         return recommended.takeIf { GuardPolicy.updateSupported(installed, it) }
     }
 
@@ -67,34 +101,48 @@ class PlayUpdateGuard(private val context: Context, private val settings: AppSet
      * Brings [packageName] into the state the user wants: locked, or released so the Play Store installs a newer
      * version the patches support, or released because the user does not want it locked.
      */
-    suspend fun apply(packageName: String): Result<Action> {
+    suspend fun apply(packageName: String): Result<Action> = mutex.withLock {
         val status = status(packageName)
-        if (!status.installed) return Result.success(Action.NONE)
-        return when {
+        if (!status.installed) return@withLock Result.success(Action.NONE)
+        // The mutex is not reentrant: call setInstaller here, not lock or release.
+        when {
             !wanted(packageName) ->
-                if (status.locked) release(packageName).map { Action.RELEASED } else Result.success(Action.NONE)
+                if (status.locked) setInstaller(packageName, PLAY_STORE).map { Action.RELEASED }
+                else Result.success(Action.NONE)
             supportedNewerVersion(packageName) != null ->
-                if (status.locked) release(packageName).map { Action.UPDATE_ALLOWED } else Result.success(Action.NONE)
+                if (status.locked) setInstaller(packageName, PLAY_STORE).map { Action.UPDATE_ALLOWED }
+                else Result.success(Action.NONE)
             else ->
-                if (status.locked) Result.success(Action.NONE) else lock(packageName).map { Action.LOCKED }
+                if (status.locked) Result.success(Action.NONE)
+                else setInstaller(packageName, SHELL_PACKAGE).map { Action.LOCKED }
         }
     }
 
+    /**
+     * Saves whether the user wants [packageName] locked and applies it. Runs to the end even if the caller is
+     * cancelled, e.g. as the user left the screen while this waits for another reinstall: the choice is saved, and
+     * [reapply] would never release an app.
+     */
+    suspend fun choose(packageName: String, locked: Boolean): Result<Action> = withContext(NonCancellable) {
+        settings.setGuardChoice(packageName, locked)
+        apply(packageName)
+    }
+
     /** Locks [packageName]: the Play Store does not update it by itself. Restarts the app. */
-    suspend fun lock(packageName: String): Result<Unit> = setInstaller(packageName, SHELL_PACKAGE)
+    suspend fun lock(packageName: String): Result<Unit> = mutex.withLock { setInstaller(packageName, SHELL_PACKAGE) }
 
     /** Gives [packageName] back to the Play Store. Restarts the app. */
-    suspend fun release(packageName: String): Result<Unit> = setInstaller(packageName, PLAY_STORE)
+    suspend fun release(packageName: String): Result<Unit> = mutex.withLock { setInstaller(packageName, PLAY_STORE) }
 
     private suspend fun setInstaller(packageName: String, installer: String): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             require(isValidPackageName(packageName)) { "Invalid package name $packageName" }
-            val info = runCatching { context.packageManager.getApplicationInfo(packageName, 0) }
+            val apks = runCatching { device.apks(packageName) }
                 .getOrElse { throw IOException("$packageName is not installed") }
-            val command = reinstallCommand(listOf(info.sourceDir) + info.splitSourceDirs.orEmpty(), installer)
+            val command = reinstallCommand(apks, installer)
             var firstError: String? = null
             for (uid in PRIVILEGED_UIDS) {
-                val result = runCatching { RootShell.runAsUid(uid, command, REINSTALL_TIMEOUT_SECONDS) }
+                val result = runCatching { device.runAsUid(uid, command, REINSTALL_TIMEOUT_SECONDS) }
                     .getOrElse { if (firstError == null) firstError = it.message; null } ?: continue
                 settings.rootVerified = true
                 if (result.isSuccess && installerOf(packageName) == installer) return@runCatching
@@ -130,6 +178,12 @@ class PlayUpdateGuard(private val context: Context, private val settings: AppSet
 
     companion object {
         const val PLAY_STORE = "com.android.vending"
+
+        /**
+         * Held from the status check until the reinstall finished, so a queued call sees the state the previous one
+         * left and no run removes the APK copies of another. Shared by all instances, as they share [STAGING_DIR].
+         */
+        private val mutex = Mutex()
 
         /** The users tried for the reinstall: installs by the shell user (like adb) may name any installer. */
         val PRIVILEGED_UIDS = listOf(RootShell.SHELL_UID, RootShell.ROOT_UID)
