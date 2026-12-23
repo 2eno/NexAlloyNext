@@ -13,6 +13,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -45,7 +46,10 @@ class BundleManagerInstallTest {
             return emptyList()
         }
         override fun publish(fileName: String, source: File) {
-            if (failPublish) throw java.io.IOException("disk full")
+            if (failPublish) {
+                remote[fileName] = ByteArray(0) // like the real one, fails after truncating
+                throw java.io.IOException("disk full")
+            }
             remote[fileName] = source.readBytes()
         }
         override fun readRemote(fileName: String, out: OutputStream) = out.write(remote.getValue(fileName))
@@ -249,6 +253,57 @@ class BundleManagerInstallTest {
         assertTrue(env.registry.isEmpty())
         assertTrue(env.remote.isEmpty())
         assertTrue(env.localDir.list()!!.isEmpty())
+    }
+
+    @Test
+    fun reinstallingIdenticalContentLeavesTheRemoteFileUntouched() {
+        val env = FakeEnv(); setup(env)
+        val manager = BundleManager(env)
+        val fileName = manager.installNew().fileName
+        val before = env.remote.getValue(fileName).copyOf()
+        env.failPublish = true
+
+        val result = runCatching { manager.installNew() }
+
+        assertContentEquals(before, env.remote.getValue(fileName))
+        assertEquals(fileName, result.getOrThrow().fileName)
+    }
+
+    @Test
+    fun reinstallingRewritesAMissingRemoteCopy() {
+        val env = FakeEnv(); setup(env)
+        val manager = BundleManager(env)
+        val fileName = manager.installNew().fileName
+        env.remote.remove(fileName)
+
+        manager.installNew()
+
+        assertContentEquals(content.toByteArray(), env.remote[fileName])
+    }
+
+    @Test
+    fun reinstallingRewritesACorruptRemoteCopy() {
+        val env = FakeEnv(); setup(env)
+        val manager = BundleManager(env)
+        val fileName = manager.installNew().fileName
+        env.remote[fileName] = content.take(2).toByteArray()
+
+        manager.installNew()
+
+        assertContentEquals(content.toByteArray(), env.remote[fileName])
+    }
+
+    @Test
+    fun failingReinstallWithoutALocalCopyKeepsTheRemoteFile() {
+        val env = FakeEnv(); setup(env)
+        val manager = BundleManager(env)
+        val installed = manager.installNew()
+        File(env.localDir, installed.fileName).delete() // e.g. the manager's data was cleared
+        env.failWrite = true
+
+        assertFailsWith<java.io.IOException> { manager.installNew() }
+
+        assertContentEquals(content.toByteArray(), env.remote[installed.fileName])
     }
 
     @Test

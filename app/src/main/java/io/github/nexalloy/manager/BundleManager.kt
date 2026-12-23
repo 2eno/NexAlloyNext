@@ -13,6 +13,8 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.io.OutputStream
+import java.security.DigestOutputStream
 import java.security.MessageDigest
 
 /**
@@ -66,7 +68,7 @@ class BundleManager internal constructor(private val env: Env) {
             tmp.outputStream().use { output ->
                 input.copyLimited(output) { buf, n -> digest.update(buf, 0, n) }
             }
-            val fullHash = digest.digest().joinToString("") { "%02x".format(it) }
+            val fullHash = digest.hex()
             verifySha256(fullHash, expectedSha256)
             return synchronized(lock) { commit(tmp, fullHash.take(16), sourceId, installedBefore) }
         } finally {
@@ -108,15 +110,15 @@ class BundleManager internal constructor(private val env: Env) {
             throw e
         }
 
+        // A registered file is live: hooked apps may be reading it, so it is never removed on failure.
+        val live = installed.any { it.fileName == fileName }
         try {
-            env.publish(fileName, local)
+            // Publishing truncates the remote file first, so an identical copy is left alone.
+            if (!remoteHasHash(fileName, hash)) env.publish(fileName, local)
         } catch (e: Throwable) {
             // Do not leave a half-written bundle behind; the registry has not been updated yet.
-            // Only a freshly created file is ours to remove; otherwise it is the live copy of this bundle.
-            if (created) {
-                runCatching { env.deleteRemote(fileName) }
-                local.delete()
-            }
+            if (!live) runCatching { env.deleteRemote(fileName) }
+            if (created) local.delete()
             throw e
         }
 
@@ -141,8 +143,8 @@ class BundleManager internal constructor(private val env: Env) {
             env.writeRegistry(installed.filter { it.id != bundle.id && it.id != replaced?.id } + bundle)
         } catch (e: Throwable) {
             // The old bundle stays registered and intact; drop the new copies that were never registered.
+            if (!live) runCatching { env.deleteRemote(fileName) }
             if (created) {
-                runCatching { env.deleteRemote(fileName) }
                 local.delete()
                 loadedApps.remove(fileName)
             }
@@ -218,6 +220,19 @@ class BundleManager internal constructor(private val env: Env) {
         val manifest = env.readManifest(local)
         return loadApps(local, manifest.entryClass)
     }
+
+    /** Whether the remote file [fileName] exists and its content has the shortened hash [hash]. */
+    private fun remoteHasHash(fileName: String, hash: String): Boolean = runCatching {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val sink = object : OutputStream() {
+            override fun write(b: Int) {}
+            override fun write(b: ByteArray, off: Int, len: Int) {}
+        }
+        DigestOutputStream(sink, digest).use { env.readRemote(fileName, it) }
+        digest.hex().take(16) == hash
+    }.getOrDefault(false)
+
+    private fun MessageDigest.hex() = digest().joinToString("") { "%02x".format(it) }
 
     private fun loadApps(apk: File, entryClass: String): List<AppPatchInfo> =
         loadedApps.computeIfAbsent(apk.name) {
