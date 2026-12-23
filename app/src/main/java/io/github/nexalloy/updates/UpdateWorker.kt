@@ -24,24 +24,29 @@ class UpdateWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             runCatching { AppUpdateChecker.latest() }.getOrNull()
                 ?.takeIf { UpdateDecisions.shouldNotifyApp(it, settings.lastNotified(KEY_APP)) }
                 ?.let { release ->
-                    UpdateNotifications.appUpdate(context, release)
-                    settings.setLastNotified(KEY_APP, release.tag)
+                    if (UpdateNotifications.appUpdate(context, release)) {
+                        settings.setLastNotified(KEY_APP, release.tag)
+                    }
                 }
         }
 
         if (settings.notifyPatchUpdates) {
-            val updated = SourceStore(context).all()
+            val candidates = SourceStore(context).all()
                 .filter { it.installedVersion != null }
                 .mapNotNull { source ->
-                    val release = runCatching { SourceClient.latestRelease(source) }.getOrNull() ?: return@mapNotNull null
                     val key = "source_${source.id}"
+                    val release = runCatching { SourceClient.latestRelease(source) }.getOrNull() ?: return@mapNotNull null
                     if (!UpdateDecisions.shouldNotifySource(source.installedVersion, release.version, settings.lastNotified(key))) {
                         return@mapNotNull null
                     }
-                    settings.setLastNotified(key, release.version)
-                    "${source.name} ${release.version}"
+                    Triple(source.name, release.version, key)
                 }
-            if (updated.isNotEmpty()) UpdateNotifications.patchUpdates(context, updated)
+            val updated = candidates.map { "${it.first} ${it.second}" }
+            if (updated.isNotEmpty() && UpdateNotifications.patchUpdates(context, updated)) {
+                candidates.forEach { (_, version, key) ->
+                    settings.setLastNotified(key, version)
+                }
+            }
         }
 
         val reapplied = runCatching { PlayUpdateGuard(context, settings).reapply() }.getOrNull()
