@@ -49,8 +49,17 @@ class BundleManager internal constructor(private val env: Env) {
      * Installs or updates a bundle. Blocking; call off the main thread.
      *
      * If [expectedSha256] is given, a bundle with a different hash is rejected with [InvalidBundleException].
+     * So is a bundle that was uninstalled, possibly under its previous name, since [installedBefore] was read.
+     * Pass the same snapshot for all bundles of a source update, read before the update started.
+     *
+     * The download runs without the [lock], so it does not block [uninstall], [setEnabled] or [patches].
      */
-    fun install(input: InputStream, sourceId: String?, expectedSha256: String? = null): InstalledBundle = synchronized(lock) {
+    fun install(
+        input: InputStream,
+        sourceId: String?,
+        expectedSha256: String? = null,
+        installedBefore: List<InstalledBundle> = installed,
+    ): InstalledBundle {
         val tmp = File.createTempFile("bundle", ".apk", env.cacheDir)
         try {
             val digest = MessageDigest.getInstance("SHA-256")
@@ -59,89 +68,116 @@ class BundleManager internal constructor(private val env: Env) {
             }
             val fullHash = digest.digest().joinToString("") { "%02x".format(it) }
             verifySha256(fullHash, expectedSha256)
-            val hash = fullHash.take(16)
-
-            val manifest = env.readManifest(tmp)
-            var clash = installed.find {
-                it.id != manifest.id && manifest.resourcePackageId != 0 && it.resourcePackageId == manifest.resourcePackageId
-            }
-            // A source that renamed its bundle: the new bundle replaces the old one, but the old one
-            // is only removed once the new one has been loaded and published.
-            var replaced: InstalledBundle? = null
-            if (clash != null && sourceId != null && clash.sourceId == sourceId) {
-                replaced = clash
-                clash = null
-            }
-            if (clash != null) throw InvalidBundleException(
-                "${manifest.name} uses the resource package id 0x%02x of ${clash.name}; both cannot be installed."
-                    .format(manifest.resourcePackageId)
-            )
-            val fileName = "${manifest.id}-$hash.apk"
-            val local = File(localDir, fileName)
-            val created = !local.exists()
-            if (created) {
-                writeAtomically(local) { out -> tmp.inputStream().use { it.copyTo(out) } }
-            }
-            // Fails here, before anything is published, if the bundle's code cannot be loaded.
-            val apps = try {
-                loadApps(local, manifest.entryClass)
-            } catch (e: Throwable) {
-                if (created) local.delete()
-                throw e
-            }
-
-            try {
-                env.publish(fileName, local)
-            } catch (e: Throwable) {
-                // Do not leave a half-written bundle behind; the registry has not been updated yet.
-                // Only a freshly created file is ours to remove; otherwise it is the live copy of this bundle.
-                if (created) {
-                    runCatching { env.deleteRemote(fileName) }
-                    local.delete()
-                }
-                throw e
-            }
-
-            val previous = installed.find { it.id == manifest.id }
-            val bundle = InstalledBundle(
-                id = manifest.id,
-                name = manifest.name,
-                version = manifest.version,
-                versionCode = manifest.versionCode,
-                author = manifest.author,
-                description = manifest.description,
-                fileName = fileName,
-                enabled = previous?.enabled ?: true,
-                sourceId = sourceId ?: previous?.sourceId,
-                apps = apps.associate { it.packageName to it.appName },
-                resourcePackageId = manifest.resourcePackageId,
-                targets = apps.filter { it.targets.isNotEmpty() }.associate { it.packageName to it.targets },
-                appIconColors = apps.mapNotNull { app -> app.appIconColor?.let { app.packageName to it } }.toMap(),
-            )
-            // One registry write swaps the renamed bundle for the new one, so readers never see neither.
-            try {
-                env.writeRegistry(installed.filter { it.id != bundle.id && it.id != replaced?.id } + bundle)
-            } catch (e: Throwable) {
-                // The old bundle stays registered and intact; drop the new copies that were never registered.
-                if (created) {
-                    runCatching { env.deleteRemote(fileName) }
-                    local.delete()
-                    loadedApps.remove(fileName)
-                }
-                throw e
-            }
-            // Only now, with the new bundle registered, can the renamed one's files go.
-            replaced?.let { deleteFiles(it.fileName) }
-            if (previous != null && previous.fileName != fileName) deleteFiles(previous.fileName)
-            bundle
+            return synchronized(lock) { commit(tmp, fullHash.take(16), sourceId, installedBefore) }
         } finally {
             tmp.delete()
         }
     }
 
+    /** Validates, publishes and registers the downloaded bundle. The caller holds the [lock]. */
+    private fun commit(tmp: File, hash: String, sourceId: String?, installedBefore: List<InstalledBundle>): InstalledBundle {
+        val manifest = env.readManifest(tmp)
+        if (wasUninstalled(manifest, sourceId, installedBefore)) {
+            throw InvalidBundleException("${manifest.name} was removed while its update was downloading.")
+        }
+        var clash = installed.find {
+            it.id != manifest.id && manifest.resourcePackageId != 0 && it.resourcePackageId == manifest.resourcePackageId
+        }
+        // A source that renamed its bundle: the new bundle replaces the old one, but the old one
+        // is only removed once the new one has been loaded and published.
+        var replaced: InstalledBundle? = null
+        if (clash != null && sourceId != null && clash.sourceId == sourceId) {
+            replaced = clash
+            clash = null
+        }
+        if (clash != null) throw InvalidBundleException(
+            "${manifest.name} uses the resource package id 0x%02x of ${clash.name}; both cannot be installed."
+                .format(manifest.resourcePackageId)
+        )
+        val fileName = "${manifest.id}-$hash.apk"
+        val local = File(localDir, fileName)
+        val created = !local.exists()
+        if (created) {
+            writeAtomically(local) { out -> tmp.inputStream().use { it.copyTo(out) } }
+        }
+        // Fails here, before anything is published, if the bundle's code cannot be loaded.
+        val apps = try {
+            loadApps(local, manifest.entryClass)
+        } catch (e: Throwable) {
+            if (created) local.delete()
+            throw e
+        }
+
+        try {
+            env.publish(fileName, local)
+        } catch (e: Throwable) {
+            // Do not leave a half-written bundle behind; the registry has not been updated yet.
+            // Only a freshly created file is ours to remove; otherwise it is the live copy of this bundle.
+            if (created) {
+                runCatching { env.deleteRemote(fileName) }
+                local.delete()
+            }
+            throw e
+        }
+
+        val previous = installed.find { it.id == manifest.id }
+        val bundle = InstalledBundle(
+            id = manifest.id,
+            name = manifest.name,
+            version = manifest.version,
+            versionCode = manifest.versionCode,
+            author = manifest.author,
+            description = manifest.description,
+            fileName = fileName,
+            enabled = previous?.enabled ?: true,
+            sourceId = sourceId ?: previous?.sourceId,
+            apps = apps.associate { it.packageName to it.appName },
+            resourcePackageId = manifest.resourcePackageId,
+            targets = apps.filter { it.targets.isNotEmpty() }.associate { it.packageName to it.targets },
+            appIconColors = apps.mapNotNull { app -> app.appIconColor?.let { app.packageName to it } }.toMap(),
+        )
+        // One registry write swaps the renamed bundle for the new one, so readers never see neither.
+        try {
+            env.writeRegistry(installed.filter { it.id != bundle.id && it.id != replaced?.id } + bundle)
+        } catch (e: Throwable) {
+            // The old bundle stays registered and intact; drop the new copies that were never registered.
+            if (created) {
+                runCatching { env.deleteRemote(fileName) }
+                local.delete()
+                loadedApps.remove(fileName)
+            }
+            throw e
+        }
+        // Only now, with the new bundle registered, can the renamed one's files go.
+        replaced?.let { deleteFiles(it.fileName) }
+        if (previous != null && previous.fileName != fileName) deleteFiles(previous.fileName)
+        return bundle
+    }
+
+    /**
+     * Whether the user removed the bundle [manifest] belongs to, or the one it renames, since [installedBefore].
+     * A bundle whose resource package id is now used by another bundle of its source was renamed, not removed.
+     */
+    private fun wasUninstalled(
+        manifest: BundleManifest,
+        sourceId: String?,
+        installedBefore: List<InstalledBundle>,
+    ): Boolean {
+        val current = installed
+        return installedBefore.any { old ->
+            val renamed = old.sourceId != null && old.resourcePackageId != 0 &&
+                current.any { it.sourceId == old.sourceId && it.resourcePackageId == old.resourcePackageId }
+            val sameBundle = old.id == manifest.id || sourceId != null && old.sourceId == sourceId &&
+                manifest.resourcePackageId != 0 && old.resourcePackageId == manifest.resourcePackageId
+            sameBundle && !renamed && current.none { it.id == old.id }
+        }
+    }
+
     fun uninstall(bundle: InstalledBundle): Unit = synchronized(lock) {
+        // An update may have replaced the file since the caller read [bundle].
+        val fileName = installed.find { it.id == bundle.id }?.fileName ?: bundle.fileName
         env.writeRegistry(installed.filter { it.id != bundle.id })
-        deleteFiles(bundle.fileName)
+        deleteFiles(fileName)
     }
 
     fun setEnabled(bundle: InstalledBundle, enabled: Boolean): Unit = synchronized(lock) {
@@ -205,7 +241,7 @@ class BundleManager internal constructor(private val env: Env) {
         /** Bundles are loaded at most once per manager process; their file names change with every update. */
         val loadedApps = java.util.concurrent.ConcurrentHashMap<String, List<AppPatchInfo>>()
 
-        /** Serializes install, uninstall and restore, which may be called from several coroutines. */
+        /** Serializes registry and bundle file changes, which may be made from several coroutines. */
         val lock = Any()
     }
 }

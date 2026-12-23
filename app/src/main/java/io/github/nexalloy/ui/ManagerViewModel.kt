@@ -25,6 +25,7 @@ import io.github.nexalloy.guard.PlayUpdateGuard
 import io.github.nexalloy.updates.AppSettings
 import io.github.nexalloy.updates.AppUpdateChecker
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -84,6 +85,9 @@ class ManagerViewModel(application: Application) : AndroidViewModel(application)
     val messages = _messages.asSharedFlow()
 
     private var ownScopeRequested = false
+
+    /** Toggles and removals wait for the [BundleManager] lock off the main thread, one at a time to keep their order. */
+    private val bundleChanges = Dispatchers.IO.limitedParallelism(1)
 
     init {
         SettingApplication.addServiceStateListener(this, true)
@@ -166,7 +170,7 @@ class ManagerViewModel(application: Application) : AndroidViewModel(application)
                 runCatching {
                     val release = SourceClient.latestRelease(source)
                     val bundles = release.bundles.map { bundle ->
-                        SourceClient.open(bundle.url).inputStream.use { manager.install(it, source.id, bundle.sha256) }
+                        SourceClient.open(bundle.url).inputStream.use { manager.install(it, source.id, bundle.sha256, before) }
                     }
                     store.update(source.id) { it.copy(installedVersion = release.version) }
                     release to bundles
@@ -219,18 +223,24 @@ class ManagerViewModel(application: Application) : AndroidViewModel(application)
 
     fun setEnabled(bundle: InstalledBundle, enabled: Boolean) {
         val manager = manager ?: return
-        manager.setEnabled(bundle, enabled)
-        if (enabled) requestMissingScope(bundle.apps.keys)
-        refresh()
+        viewModelScope.launch {
+            withContext(bundleChanges + NonCancellable) { manager.setEnabled(bundle, enabled) }
+            if (enabled) requestMissingScope(bundle.apps.keys)
+            refresh()
+        }
     }
 
     fun uninstall(bundle: InstalledBundle) {
         val manager = manager ?: return
-        manager.uninstall(bundle)
-        bundle.sourceId?.let { sourceId ->
-            if (manager.installed.none { it.sourceId == sourceId }) store.update(sourceId) { it.copy(installedVersion = null) }
+        viewModelScope.launch {
+            withContext(bundleChanges + NonCancellable) {
+                manager.uninstall(bundle)
+                bundle.sourceId?.let { sourceId ->
+                    if (manager.installed.none { it.sourceId == sourceId }) store.update(sourceId) { it.copy(installedVersion = null) }
+                }
+            }
+            refresh()
         }
-        refresh()
     }
 
     /** Apps of [bundle] it did not patch before this install, so updates do not ask again for declined apps. */

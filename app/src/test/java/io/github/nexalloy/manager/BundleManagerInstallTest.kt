@@ -4,9 +4,14 @@ import io.github.libxposed.service.XposedService
 import io.github.nexalloy.AppPatchInfo
 import io.github.nexalloy.core.BundleManifest
 import io.github.nexalloy.core.InstalledBundle
+import io.github.nexalloy.core.InvalidBundleException
 import java.io.File
+import java.io.FilterInputStream
 import java.io.OutputStream
 import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -121,6 +126,129 @@ class BundleManagerInstallTest {
         assertTrue(env.localDir.list()!!.none { it.endsWith(".tmp") })
         val installed = env.registry.single()
         assertEquals(content, File(env.localDir, installed.fileName).readText())
+    }
+
+    /** An install on another thread whose input stops mid-read until [finish]. */
+    private inner class BlockedInstall(manager: BundleManager) {
+        private val reading = CountDownLatch(1)
+        private val release = CountDownLatch(1)
+        private var result: Result<InstalledBundle>? = null
+        private val input = object : FilterInputStream(content.byteInputStream()) {
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                reading.countDown()
+                release.await()
+                return super.read(b, off, len)
+            }
+        }
+        private val thread = thread { result = runCatching { manager.install(input, "src") } }
+
+        init {
+            assertTrue(reading.await(5, TimeUnit.SECONDS))
+        }
+
+        fun finish(): Result<InstalledBundle> {
+            release.countDown()
+            thread.join(5000)
+            return result!!
+        }
+
+        /** Runs [action] on a third thread and fails unless it returns within 1 s. */
+        fun assertNotBlocking(action: () -> Unit) {
+            val other = thread(block = action)
+            other.join(1000)
+            val blocked = other.isAlive
+            if (blocked) finish()
+            assertFalse(blocked, "blocked by the running download")
+        }
+    }
+
+    @Test
+    fun downloadDoesNotBlockTogglingAnotherBundle() {
+        val env = FakeEnv(); setup(env)
+        val other = bundle("other.id", "other.id-bbbb.apk").copy(sourceId = "other", resourcePackageId = 0x7f)
+        env.registry.add(other)
+        val manager = BundleManager(env)
+        val install = BlockedInstall(manager)
+
+        install.assertNotBlocking { manager.setEnabled(other, false) }
+
+        val installed = install.finish().getOrThrow()
+        assertEquals(listOf(other.copy(enabled = false), installed), env.registry)
+    }
+
+    @Test
+    fun bundleRemovedWhileItsUpdateDownloadsStaysRemoved() {
+        val env = FakeEnv(); val old = setup(env)
+        env.manifests[content] = manifest(old.id)
+        val manager = BundleManager(env)
+        val install = BlockedInstall(manager)
+
+        install.assertNotBlocking { manager.uninstall(old) }
+
+        assertFailsWith<InvalidBundleException> { install.finish().getOrThrow() }
+        assertTrue(env.registry.isEmpty())
+        assertTrue(env.remote.isEmpty())
+        assertTrue(env.localDir.list()!!.isEmpty())
+    }
+
+    @Test
+    fun bundleRemovedBeforeItsDownloadStartsStaysRemoved() {
+        val env = FakeEnv(); val old = setup(env)
+        env.manifests[content] = manifest(old.id)
+        val manager = BundleManager(env)
+        val before = manager.installed
+
+        manager.uninstall(old) // e.g. while another bundle of the source is downloading
+
+        assertFailsWith<InvalidBundleException> {
+            manager.install(content.byteInputStream(), "src", installedBefore = before)
+        }
+        assertTrue(env.registry.isEmpty())
+        assertTrue(env.remote.isEmpty())
+        assertTrue(env.localDir.list()!!.isEmpty())
+    }
+
+    @Test
+    fun renamedBundleRemovedWhileItDownloadsStaysRemoved() {
+        val env = FakeEnv(); val old = setup(env)
+        val manager = BundleManager(env)
+        val install = BlockedInstall(manager)
+
+        install.assertNotBlocking { manager.uninstall(old) }
+
+        assertFailsWith<InvalidBundleException> { install.finish().getOrThrow() }
+        assertTrue(env.registry.isEmpty())
+        assertTrue(env.remote.isEmpty())
+        assertTrue(env.localDir.list()!!.isEmpty())
+    }
+
+    @Test
+    fun renameByAnEarlierStepOfTheSameUpdateIsNotARemoval() {
+        val env = FakeEnv(); val old = setup(env)
+        val manager = BundleManager(env)
+        val before = manager.installed
+        // The new release: new.id takes over the resource package id of old.id, which moves to another one.
+        val moved = "moved-" + System.nanoTime()
+        env.manifests[moved] = BundleManifest(old.id, old.id, "2", 2, "e.Entry", 1, "a", "d", 0x7d)
+
+        manager.install(content.byteInputStream(), "src", installedBefore = before)
+        manager.install(moved.byteInputStream(), "src", installedBefore = before)
+
+        assertEquals(listOf("new.id", old.id), env.registry.map { it.id })
+    }
+
+    @Test
+    fun uninstallOfAnOutdatedSnapshotDeletesTheCurrentFiles() {
+        val env = FakeEnv(); val old = setup(env)
+        env.manifests[content] = manifest(old.id)
+        val manager = BundleManager(env)
+        manager.installNew() // the update commits after the UI read `old`
+
+        manager.uninstall(old)
+
+        assertTrue(env.registry.isEmpty())
+        assertTrue(env.remote.isEmpty())
+        assertTrue(env.localDir.list()!!.isEmpty())
     }
 
     @Test
