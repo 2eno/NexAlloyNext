@@ -1,7 +1,9 @@
 package io.github.nexalloy.guard
 
+import java.io.File
 import java.io.IOException
 import java.io.StringReader
+import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -36,6 +38,34 @@ class RootShellTest {
         RootShell.runAsUid(2000, "b", 5, cache, exec)
         assertEquals(afterFirst + 1, calls.size)
         assertEquals(listOf("su", "2000", "-c", "b"), calls.last())
+    }
+
+    @Test
+    fun setprivFallbackRunsTheWholeScriptAsTheUid() {
+        val bin = Files.createTempDirectory("stub-setpriv").toFile()
+        try {
+            fun stub(name: String, body: String) = File(bin, name).apply {
+                writeText("#!/bin/sh\n$body\n")
+                setExecutable(true)
+            }
+            // Drops the options and marks everything it starts, instead of changing the user.
+            stub("setpriv", "while [ \"\${1#--}\" != \"\$1\" ]; do shift; done\nIN_SETPRIV=1 exec \"\$@\"")
+            stub("report", "echo \"\$1 \${IN_SETPRIV:-outside}\"")
+            val script = "report first; report 'it'\\''s quoted' && report \"a'b\" || exit 1; " +
+                "trap 'report trap' EXIT; false || report '\$HOME'"
+            val command = RootShell.candidates(2000)[4].args(script).last()
+
+            val process = ProcessBuilder("sh", "-c", command).redirectErrorStream(true).apply {
+                environment().remove("IN_SETPRIV")
+                environment()["PATH"] = "${bin.path}:${environment()["PATH"]}"
+            }.start()
+            val output = process.inputStream.bufferedReader().readText()
+
+            assertEquals(0, process.waitFor())
+            assertEquals("first 1\nit's quoted 1\na'b 1\n\$HOME 1\ntrap 1\n", output)
+        } finally {
+            bin.deleteRecursively()
+        }
     }
 
     @Test
