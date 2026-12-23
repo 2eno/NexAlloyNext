@@ -117,7 +117,7 @@ class PatchSession(
     private fun loadCacheIfValid(bundle: BundleInfo) {
         val packageInfo = app.packageManager.getPackageInfo(app.packageName, 0)
         val idKey = "nexalloy:id:${bundle.id}"
-        val id = "${packageInfo.lastUpdateTime}-$coreVersion-${bundle.version}"
+        val id = cacheId(packageInfo.lastUpdateTime, coreVersion, bundle)
         val cachedId = cache.getString(idKey, null)
         val isCached = cachedId == id && !debug
 
