@@ -21,6 +21,9 @@ import java.io.IOException
  * Once a bundle recommends a newer version than the installed one, the lock is released so the Play Store updates
  * the app, and it is locked again after that update.
  *
+ * Only apps installed by the Play Store or the adb shell are touched, see [GuardPolicy.change]. An app installed with
+ * plain `adb install` can name the shell too and is then treated like a locked one.
+ *
  * `pm set-installer` cannot do this: it requires the caller to share a signature with the old installer, which
  * for apps from the Play Store only Google's own apps do.
  */
@@ -66,8 +69,12 @@ class PlayUpdateGuard internal constructor(private val device: Device, private v
             RootShell.runAsUid(uid, command, timeoutSeconds)
     }
 
-    /** Where an app stands. */
-    class Status(val installed: Boolean, val installer: String?, val locked: Boolean)
+    /**
+     * Where an app stands.
+     *
+     * @param managed Whether it is installed and its lock can be changed, see [GuardPolicy.manages].
+     */
+    class Status(val installed: Boolean, val installer: String?, val locked: Boolean, val managed: Boolean)
 
     /** What [apply] did. */
     enum class Action { NONE, LOCKED, RELEASED, UPDATE_ALLOWED }
@@ -80,7 +87,12 @@ class PlayUpdateGuard internal constructor(private val device: Device, private v
     fun status(packageName: String): Status {
         val installed = isInstalled(packageName)
         val installer = if (installed) installerOf(packageName) else null
-        return Status(installed, installer, locked = installed && installer != PLAY_STORE)
+        return Status(
+            installed,
+            installer,
+            locked = installer == SHELL_PACKAGE,
+            managed = installed && GuardPolicy.manages(installer),
+        )
     }
 
     /** Whether the user wants [packageName] locked, by their choice or by default. */
@@ -99,22 +111,19 @@ class PlayUpdateGuard internal constructor(private val device: Device, private v
 
     /**
      * Brings [packageName] into the state the user wants: locked, or released so the Play Store installs a newer
-     * version the patches support, or released because the user does not want it locked.
+     * version the patches support, or released because the user does not want it locked. Apps installed from
+     * elsewhere are left alone.
      */
     suspend fun apply(packageName: String): Result<Action> = mutex.withLock {
         val status = status(packageName)
         if (!status.installed) return@withLock Result.success(Action.NONE)
+        val wanted = wanted(packageName)
         // The mutex is not reentrant: call setInstaller here, not lock or release.
-        when {
-            !wanted(packageName) ->
-                if (status.locked) setInstaller(packageName, PLAY_STORE).map { Action.RELEASED }
-                else Result.success(Action.NONE)
-            supportedNewerVersion(packageName) != null ->
-                if (status.locked) setInstaller(packageName, PLAY_STORE).map { Action.UPDATE_ALLOWED }
-                else Result.success(Action.NONE)
-            else ->
-                if (status.locked) Result.success(Action.NONE)
-                else setInstaller(packageName, SHELL_PACKAGE).map { Action.LOCKED }
+        when (GuardPolicy.change(status.installer, wanted, supportedNewerVersion(packageName) != null)) {
+            GuardPolicy.Change.NONE -> Result.success(Action.NONE)
+            GuardPolicy.Change.LOCK -> setInstaller(packageName, SHELL_PACKAGE).map { Action.LOCKED }
+            GuardPolicy.Change.RELEASE -> setInstaller(packageName, PLAY_STORE)
+                .map { if (wanted) Action.UPDATE_ALLOWED else Action.RELEASED }
         }
     }
 
@@ -235,6 +244,32 @@ object GuardPolicy {
      */
     fun wanted(choice: Boolean?, hasRecommendedVersion: Boolean, defaultOn: Boolean): Boolean =
         choice ?: (defaultOn && hasRecommendedVersion)
+
+    /** How to change the installer of an app. */
+    enum class Change { NONE, LOCK, RELEASE }
+
+    /**
+     * Whether an app with this [installer] may be locked or released. An app without an installer or from another
+     * store was not locked by NexAlloyNext, and the Play Store does not update it by itself.
+     */
+    fun manages(installer: String?): Boolean =
+        installer == PlayUpdateGuard.PLAY_STORE || installer == PlayUpdateGuard.SHELL_PACKAGE
+
+    /**
+     * @param installer The package that installed the app, or null.
+     * @param wanted Whether the app should be locked, see [wanted].
+     * @param newerSupported Whether the patches support a newer version than the installed one.
+     */
+    fun change(installer: String?, wanted: Boolean, newerSupported: Boolean): Change {
+        if (!manages(installer)) return Change.NONE
+        val lock = wanted && !newerSupported
+        val locked = installer == PlayUpdateGuard.SHELL_PACKAGE
+        return when {
+            lock == locked -> Change.NONE
+            lock -> Change.LOCK
+            else -> Change.RELEASE
+        }
+    }
 
     /** Whether the patches support a newer version than [installed], so the Play Store may update to it. */
     fun updateSupported(installed: String, recommended: String): Boolean = compareVersions(installed, recommended) < 0

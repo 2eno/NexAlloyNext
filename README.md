@@ -30,7 +30,9 @@ Play Store from updating it by itself. The Play Store only updates apps it insta
 app from its own APK with the adb shell as its installer (`pm install -r -i`, as the shell user through root). The
 app restarts, its data and its place in the module scope stay. Apps whose bundle names a recommended version are
 locked by default once root worked for one app (see **Settings**). Turn the switch off to reinstall the app with the
-Play Store as its installer again.
+Play Store as its installer again. Apps installed from elsewhere (another store, or a sideloaded APK without an
+installer) are left alone, and their switch is disabled. Apps installed with `adb install` can name the adb shell as
+their installer and are then treated like locked ones.
 
 Once a patch update recommends a newer version than the installed one, NexAlloyNext gives the app back to the Play
 Store, so it updates the app, notifies you, and locks the app again in its next check after the update. The Play

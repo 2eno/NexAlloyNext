@@ -64,4 +64,39 @@ class PlayUpdateGuardTest {
         assertFalse(GuardPolicy.updateSupported("447.0.0.55.81", "447.0.0.55.81"))
         assertFalse(GuardPolicy.updateSupported("2026.43.1", "2026.41.0"))
     }
+
+    @Test
+    fun onlyPlayStoreAppsAreLocked() {
+        assertEquals(GuardPolicy.Change.LOCK, GuardPolicy.change(PLAY, wanted = true, newerSupported = false))
+        assertEquals(GuardPolicy.Change.NONE, GuardPolicy.change(PLAY, wanted = true, newerSupported = true))
+        assertEquals(GuardPolicy.Change.NONE, GuardPolicy.change(PLAY, wanted = false, newerSupported = false))
+        assertEquals(GuardPolicy.Change.NONE, GuardPolicy.change(PLAY, wanted = false, newerSupported = true))
+    }
+
+    @Test
+    fun appsWithTheShellAsInstallerAreReleased() {
+        assertEquals(GuardPolicy.Change.NONE, GuardPolicy.change(SHELL, wanted = true, newerSupported = false))
+        assertEquals(GuardPolicy.Change.RELEASE, GuardPolicy.change(SHELL, wanted = true, newerSupported = true))
+        assertEquals(GuardPolicy.Change.RELEASE, GuardPolicy.change(SHELL, wanted = false, newerSupported = false))
+        assertEquals(GuardPolicy.Change.RELEASE, GuardPolicy.change(SHELL, wanted = false, newerSupported = true))
+    }
+
+    @Test
+    fun appsFromElsewhereAreLeftAlone() {
+        for (installer in listOf(null, "org.fdroid.fdroid")) {
+            assertFalse(GuardPolicy.manages(installer))
+            for (wanted in listOf(true, false)) {
+                for (newer in listOf(true, false)) {
+                    assertEquals(GuardPolicy.Change.NONE, GuardPolicy.change(installer, wanted, newer))
+                }
+            }
+        }
+        assertTrue(GuardPolicy.manages(PLAY))
+        assertTrue(GuardPolicy.manages(SHELL))
+    }
+
+    private companion object {
+        const val PLAY = PlayUpdateGuard.PLAY_STORE
+        const val SHELL = PlayUpdateGuard.SHELL_PACKAGE
+    }
 }
