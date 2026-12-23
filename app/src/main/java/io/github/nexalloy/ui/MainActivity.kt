@@ -53,7 +53,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        requestedDestination = intent.getStringExtra(EXTRA_DESTINATION)
+        requestedDestination = resolveTopLevelDestination(intent.getStringExtra(EXTRA_DESTINATION))
         setContent {
             NexAlloyTheme {
                 ManagerApp(requestedDestination) { requestedDestination = null }
@@ -63,7 +63,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        requestedDestination = intent.getStringExtra(EXTRA_DESTINATION)
+        requestedDestination = resolveTopLevelDestination(intent.getStringExtra(EXTRA_DESTINATION))
     }
 
     companion object {
@@ -81,6 +81,23 @@ private val topLevel = listOf(
     TopLevel(MainActivity.DESTINATION_HOME, R.string.nav_home, Icons.Filled.Home),
     TopLevel(MainActivity.DESTINATION_PATCHES, R.string.nav_patches, Icons.Filled.Build),
     TopLevel(MainActivity.DESTINATION_SETTINGS, R.string.nav_settings, Icons.Filled.Settings),
+)
+
+/**
+ * Returns [destination] if it matches a top-level route, otherwise `null`.
+ *
+ * This prevents [IllegalArgumentException] when an unknown route is passed
+ * through the `destination` intent extra (e.g. by a notification or another app).
+ */
+fun resolveTopLevelDestination(destination: String?): String? {
+    if (destination == null) return null
+    return if (destination in TopLevelRoutes) destination else null
+}
+
+private val TopLevelRoutes = setOf(
+    MainActivity.DESTINATION_HOME,
+    MainActivity.DESTINATION_PATCHES,
+    MainActivity.DESTINATION_SETTINGS,
 )
 
 fun NavHostController.navigateTopLevel(route: String) = navigate(route) {
