@@ -192,6 +192,66 @@ class BundleManagerInstallTest {
     }
 
     @Test
+    fun bundleRemovedBeforeItsDownloadStartsStaysRemoved() {
+        val env = FakeEnv(); val old = setup(env)
+        env.manifests[content] = manifest(old.id)
+        val manager = BundleManager(env)
+        val before = manager.installed
+
+        manager.uninstall(old) // e.g. while another bundle of the source is downloading
+
+        assertFailsWith<InvalidBundleException> {
+            manager.install(content.byteInputStream(), "src", installedBefore = before)
+        }
+        assertTrue(env.registry.isEmpty())
+        assertTrue(env.remote.isEmpty())
+        assertTrue(env.localDir.list()!!.isEmpty())
+    }
+
+    @Test
+    fun renamedBundleRemovedWhileItDownloadsStaysRemoved() {
+        val env = FakeEnv(); val old = setup(env)
+        val manager = BundleManager(env)
+        val install = BlockedInstall(manager)
+
+        install.assertNotBlocking { manager.uninstall(old) }
+
+        assertFailsWith<InvalidBundleException> { install.finish().getOrThrow() }
+        assertTrue(env.registry.isEmpty())
+        assertTrue(env.remote.isEmpty())
+        assertTrue(env.localDir.list()!!.isEmpty())
+    }
+
+    @Test
+    fun renameByAnEarlierStepOfTheSameUpdateIsNotARemoval() {
+        val env = FakeEnv(); val old = setup(env)
+        val manager = BundleManager(env)
+        val before = manager.installed
+        // The new release: new.id takes over the resource package id of old.id, which moves to another one.
+        val moved = "moved-" + System.nanoTime()
+        env.manifests[moved] = BundleManifest(old.id, old.id, "2", 2, "e.Entry", 1, "a", "d", 0x7d)
+
+        manager.install(content.byteInputStream(), "src", installedBefore = before)
+        manager.install(moved.byteInputStream(), "src", installedBefore = before)
+
+        assertEquals(listOf("new.id", old.id), env.registry.map { it.id })
+    }
+
+    @Test
+    fun uninstallOfAnOutdatedSnapshotDeletesTheCurrentFiles() {
+        val env = FakeEnv(); val old = setup(env)
+        env.manifests[content] = manifest(old.id)
+        val manager = BundleManager(env)
+        manager.installNew() // the update commits after the UI read `old`
+
+        manager.uninstall(old)
+
+        assertTrue(env.registry.isEmpty())
+        assertTrue(env.remote.isEmpty())
+        assertTrue(env.localDir.list()!!.isEmpty())
+    }
+
+    @Test
     fun localCopyNeverExistsHalfWritten() {
         // writeAtomically must not expose dest when the writer fails midway.
         val dest = File(root, "x.apk")

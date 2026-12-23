@@ -25,6 +25,7 @@ import io.github.nexalloy.guard.PlayUpdateGuard
 import io.github.nexalloy.updates.AppSettings
 import io.github.nexalloy.updates.AppUpdateChecker
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -169,7 +170,7 @@ class ManagerViewModel(application: Application) : AndroidViewModel(application)
                 runCatching {
                     val release = SourceClient.latestRelease(source)
                     val bundles = release.bundles.map { bundle ->
-                        SourceClient.open(bundle.url).inputStream.use { manager.install(it, source.id, bundle.sha256) }
+                        SourceClient.open(bundle.url).inputStream.use { manager.install(it, source.id, bundle.sha256, before) }
                     }
                     store.update(source.id) { it.copy(installedVersion = release.version) }
                     release to bundles
@@ -223,7 +224,7 @@ class ManagerViewModel(application: Application) : AndroidViewModel(application)
     fun setEnabled(bundle: InstalledBundle, enabled: Boolean) {
         val manager = manager ?: return
         viewModelScope.launch {
-            withContext(bundleChanges) { manager.setEnabled(bundle, enabled) }
+            withContext(bundleChanges + NonCancellable) { manager.setEnabled(bundle, enabled) }
             if (enabled) requestMissingScope(bundle.apps.keys)
             refresh()
         }
@@ -232,7 +233,7 @@ class ManagerViewModel(application: Application) : AndroidViewModel(application)
     fun uninstall(bundle: InstalledBundle) {
         val manager = manager ?: return
         viewModelScope.launch {
-            withContext(bundleChanges) {
+            withContext(bundleChanges + NonCancellable) {
                 manager.uninstall(bundle)
                 bundle.sourceId?.let { sourceId ->
                     if (manager.installed.none { it.sourceId == sourceId }) store.update(sourceId) { it.copy(installedVersion = null) }

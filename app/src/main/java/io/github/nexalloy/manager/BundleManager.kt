@@ -49,12 +49,17 @@ class BundleManager internal constructor(private val env: Env) {
      * Installs or updates a bundle. Blocking; call off the main thread.
      *
      * If [expectedSha256] is given, a bundle with a different hash is rejected with [InvalidBundleException].
-     * So is an update of a bundle that was uninstalled while it was being downloaded.
+     * So is a bundle that was uninstalled, possibly under its previous name, since [installedBefore] was read.
+     * Pass the same snapshot for all bundles of a source update, read before the update started.
      *
      * The download runs without the [lock], so it does not block [uninstall], [setEnabled] or [patches].
      */
-    fun install(input: InputStream, sourceId: String?, expectedSha256: String? = null): InstalledBundle {
-        val installedBefore = installed
+    fun install(
+        input: InputStream,
+        sourceId: String?,
+        expectedSha256: String? = null,
+        installedBefore: List<InstalledBundle> = installed,
+    ): InstalledBundle {
         val tmp = File.createTempFile("bundle", ".apk", env.cacheDir)
         try {
             val digest = MessageDigest.getInstance("SHA-256")
@@ -72,7 +77,7 @@ class BundleManager internal constructor(private val env: Env) {
     /** Validates, publishes and registers the downloaded bundle. The caller holds the [lock]. */
     private fun commit(tmp: File, hash: String, sourceId: String?, installedBefore: List<InstalledBundle>): InstalledBundle {
         val manifest = env.readManifest(tmp)
-        if (installedBefore.any { it.id == manifest.id } && installed.none { it.id == manifest.id }) {
+        if (wasUninstalled(manifest, sourceId, installedBefore)) {
             throw InvalidBundleException("${manifest.name} was removed while its update was downloading.")
         }
         var clash = installed.find {
@@ -149,9 +154,30 @@ class BundleManager internal constructor(private val env: Env) {
         return bundle
     }
 
+    /**
+     * Whether the user removed the bundle [manifest] belongs to, or the one it renames, since [installedBefore].
+     * A bundle whose resource package id is now used by another bundle of its source was renamed, not removed.
+     */
+    private fun wasUninstalled(
+        manifest: BundleManifest,
+        sourceId: String?,
+        installedBefore: List<InstalledBundle>,
+    ): Boolean {
+        val current = installed
+        return installedBefore.any { old ->
+            val renamed = old.sourceId != null && old.resourcePackageId != 0 &&
+                current.any { it.sourceId == old.sourceId && it.resourcePackageId == old.resourcePackageId }
+            val sameBundle = old.id == manifest.id || sourceId != null && old.sourceId == sourceId &&
+                manifest.resourcePackageId != 0 && old.resourcePackageId == manifest.resourcePackageId
+            sameBundle && !renamed && current.none { it.id == old.id }
+        }
+    }
+
     fun uninstall(bundle: InstalledBundle): Unit = synchronized(lock) {
+        // An update may have replaced the file since the caller read [bundle].
+        val fileName = installed.find { it.id == bundle.id }?.fileName ?: bundle.fileName
         env.writeRegistry(installed.filter { it.id != bundle.id })
-        deleteFiles(bundle.fileName)
+        deleteFiles(fileName)
     }
 
     fun setEnabled(bundle: InstalledBundle, enabled: Boolean): Unit = synchronized(lock) {
