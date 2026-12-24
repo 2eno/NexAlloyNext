@@ -1,9 +1,5 @@
 package io.github.nexalloy.guard
 
-import android.content.Context
-import android.content.ContextWrapper
-import android.content.SharedPreferences
-import io.github.nexalloy.updates.AppSettings
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -46,25 +42,11 @@ class PlayUpdateGuardConcurrencyTest {
         }
     }
 
-    /** Preferences kept in memory, holding what the guard reads and writes. */
-    private class FakePreferences(private val values: MutableMap<String, Any?>) : SharedPreferences by unused() {
-        override fun getString(key: String, defValue: String?) = values[key] as String? ?: defValue
-        override fun getBoolean(key: String, defValue: Boolean) = values[key] as Boolean? ?: defValue
-        override fun edit(): SharedPreferences.Editor = object : SharedPreferences.Editor by unused() {
-            override fun putString(key: String, value: String?) = apply { values[key] = value }
-            override fun putBoolean(key: String, value: Boolean) = apply { values[key] = value }
-            override fun apply() = Unit
-        }
-    }
-
     private val device = FakeDevice()
 
     private fun guard(): PlayUpdateGuard {
         val preferences = FakePreferences(mutableMapOf("guard_choices" to """{"$APP":true}"""))
-        val context = object : ContextWrapper(null) {
-            override fun getSharedPreferences(name: String, mode: Int): SharedPreferences = preferences
-        }
-        return PlayUpdateGuard(device, AppSettings(context as Context))
+        return PlayUpdateGuard(device, preferences.settings())
     }
 
     @Test
@@ -109,10 +91,5 @@ class PlayUpdateGuardConcurrencyTest {
 
     private companion object {
         const val APP = "com.example.app"
-
-        /** Stands in for the members of an interface the guard does not use. */
-        inline fun <reified T> unused(): T = java.lang.reflect.Proxy.newProxyInstance(
-            T::class.java.classLoader, arrayOf(T::class.java),
-        ) { _, method, _ -> throw UnsupportedOperationException(method.name) } as T
     }
 }

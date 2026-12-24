@@ -3,6 +3,7 @@ package io.github.nexalloy.core
 import android.content.SharedPreferences
 import io.github.nexalloy.AppTarget
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 
 /**
@@ -93,9 +94,13 @@ object BundleRegistry {
     const val PREFS_GROUP = "bundles"
     private const val KEY = "installed"
 
-    fun read(prefs: SharedPreferences): List<InstalledBundle> {
-        val raw = prefs.getString(KEY, null) ?: return emptyList()
-        val array = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
+    /** The installed bundles, none if the registry is corrupt. */
+    fun read(prefs: SharedPreferences): List<InstalledBundle> =
+        try { readOrThrow(prefs) } catch (_: JSONException) { emptyList() }
+
+    /** Like [read], but throws a [JSONException] if the registry is corrupt. */
+    fun readOrThrow(prefs: SharedPreferences): List<InstalledBundle> {
+        val array = JSONArray(prefs.getString(KEY, null) ?: return emptyList())
         // A broken entry only drops itself, the other bundles keep loading.
         return (0 until array.length()).mapNotNull { i ->
             runCatching { InstalledBundle.fromJson(array.getJSONObject(i)) }.getOrNull()
