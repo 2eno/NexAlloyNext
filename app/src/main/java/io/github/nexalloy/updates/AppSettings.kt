@@ -39,6 +39,15 @@ class AppSettings(context: Context) {
 
     fun setGuardChoice(packageName: String, locked: Boolean) = writeMap("guard_choices", guardChoices + (packageName to locked))
 
+    /** The apps NexAlloyNext locked and did not release since. */
+    val lockedPackages: Set<String>
+        get() = readMap("locked_packages") { it as Boolean }.keys
+
+    fun setLocked(packageName: String, locked: Boolean) = writeMap(
+        "locked_packages",
+        (if (locked) lockedPackages + packageName else lockedPackages - packageName).associateWith { true },
+    )
+
     /** The recommended version of each patched app, as of the last time the bundles were read. */
     var recommendedVersions: Map<String, String>
         get() = readMap("recommended_versions") { it as String }

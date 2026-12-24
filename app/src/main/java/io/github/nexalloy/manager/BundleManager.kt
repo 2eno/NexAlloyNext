@@ -31,6 +31,8 @@ class BundleManager internal constructor(private val env: Env) {
         val cacheDir: File
         val localDir: File
         fun readRegistry(): List<InstalledBundle>
+        /** Like [readRegistry], but throws if the registry is corrupt. */
+        fun readRegistryOrThrow(): List<InstalledBundle> = readRegistry()
         fun writeRegistry(bundles: List<InstalledBundle>)
         fun readManifest(apk: File): BundleManifest
         fun loadBundle(apk: File, entryClass: String): List<AppPatchInfo>
@@ -46,6 +48,9 @@ class BundleManager internal constructor(private val env: Env) {
     private val localDir get() = env.localDir
 
     val installed: List<InstalledBundle> get() = env.readRegistry()
+
+    /** The [installed] bundles, or the error reading them, which [installed] may report as no bundles. */
+    fun readInstalled(): Result<List<InstalledBundle>> = runCatching { env.readRegistryOrThrow() }
 
     /**
      * Installs or updates a bundle. Blocking; call off the main thread.
@@ -278,6 +283,7 @@ private class AndroidEnv(private val context: Context, private val service: Xpos
     override val cacheDir: File get() = context.cacheDir
     override val localDir: File get() = File(context.filesDir, "bundles").apply { mkdirs() }
     override fun readRegistry() = BundleRegistry.read(registryPrefs)
+    override fun readRegistryOrThrow() = BundleRegistry.readOrThrow(registryPrefs)
     override fun writeRegistry(bundles: List<InstalledBundle>) = BundleRegistry.write(registryPrefs, bundles)
     override fun readManifest(apk: File) = BundleManifest.read(context.packageManager, apk)
     override fun loadBundle(apk: File, entryClass: String) =

@@ -34,6 +34,10 @@ Play Store as its installer again. Apps installed from elsewhere (another store,
 installer) are left alone, and their switch is disabled. Apps installed with `adb install` can name the adb shell as
 their installer and are then treated like locked ones.
 
+Apps locked by default are given back to the Play Store once no enabled bundle recommends a version for them, e.g.
+after you disabled or removed their last bundle, or once you turn off locking by default. Apps you locked yourself stay
+locked.
+
 Once a patch update recommends a newer version than the installed one, NexAlloyNext gives the app back to the Play
 Store, so it updates the app, notifies you, and locks the app again in its next check after the update. The Play
 Store installs its latest version, which can be newer than the recommended one. The app card then says untested.

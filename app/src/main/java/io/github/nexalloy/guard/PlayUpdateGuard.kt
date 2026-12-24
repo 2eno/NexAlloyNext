@@ -2,6 +2,7 @@ package io.github.nexalloy.guard
 
 import android.content.Context
 import android.os.Build
+import io.github.nexalloy.core.InstalledBundle
 import io.github.nexalloy.ui.screens.compareVersions
 import io.github.nexalloy.updates.AppSettings
 import kotlinx.coroutines.Dispatchers
@@ -130,7 +131,7 @@ class PlayUpdateGuard internal constructor(private val device: Device, private v
     /**
      * Saves whether the user wants [packageName] locked and applies it. Runs to the end even if the caller is
      * cancelled, e.g. as the user left the screen while this waits for another reinstall: the choice is saved, and
-     * [reapply] would never release an app.
+     * [reapply] may not run again for hours.
      */
     suspend fun choose(packageName: String, locked: Boolean): Result<Action> = withContext(NonCancellable) {
         settings.setGuardChoice(packageName, locked)
@@ -154,7 +155,10 @@ class PlayUpdateGuard internal constructor(private val device: Device, private v
                 val result = runCatching { device.runAsUid(uid, command, REINSTALL_TIMEOUT_SECONDS) }
                     .getOrElse { if (firstError == null) firstError = it.message; null } ?: continue
                 settings.rootVerified = true
-                if (result.isSuccess && installerOf(packageName) == installer) return@runCatching
+                if (result.isSuccess && installerOf(packageName) == installer) {
+                    settings.setLocked(packageName, installer == SHELL_PACKAGE)
+                    return@runCatching
+                }
                 val error = shorten(result.output).ifEmpty { "pm install failed (${result.exitCode})" }
                 if (firstError == null) firstError = error
             }
@@ -162,20 +166,33 @@ class PlayUpdateGuard internal constructor(private val device: Device, private v
         }
     }
 
+    /**
+     * Saves the versions the enabled ones of [bundles] recommend. If reading the bundles failed, the known versions
+     * stay, as [reapply] would release every app locked by default otherwise.
+     */
+    fun updateRecommendedVersions(bundles: Result<List<InstalledBundle>>) {
+        settings.recommendedVersions = bundles.getOrElse { return }.filter { it.enabled }
+            .flatMap { bundle -> bundle.apps.keys.mapNotNull { pkg -> bundle.recommendedVersion(pkg)?.let { pkg to it } } }
+            .toMap()
+    }
+
     /** What [reapply] did. */
     class Reapplied(val locked: List<String>, val updatesAllowed: Map<String, String>)
 
     /**
      * Applies the lock to every app that should be locked: locks it, e.g. after the Play Store reinstalled it, or
-     * releases it when the patches support a newer version. Does nothing until root worked once, so no root prompt
-     * appears out of the blue.
+     * releases it when the patches support a newer version. Also releases the apps NexAlloyNext locked that should not
+     * be locked anymore, e.g. as their last bundle was disabled or removed. Does nothing until root worked once, so no
+     * root prompt appears out of the blue.
      */
     suspend fun reapply(): Reapplied {
         if (!settings.rootVerified) return Reapplied(emptyList(), emptyMap())
         val locked = mutableListOf<String>()
         val updatesAllowed = mutableMapOf<String, String>()
         val candidates = (settings.recommendedVersions.keys + settings.guardChoices.keys).distinct()
-        for (packageName in candidates.filter(::wanted)) {
+        val toLock = candidates.filter(::wanted)
+        updateLockedPackages(toLock)
+        for (packageName in toLock + (settings.lockedPackages - toLock.toSet())) {
             when (apply(packageName).getOrNull()) {
                 Action.LOCKED -> locked += packageName
                 Action.UPDATE_ALLOWED -> supportedNewerVersion(packageName)?.let { updatesAllowed[packageName] = it }
@@ -183,6 +200,18 @@ class PlayUpdateGuard internal constructor(private val device: Device, private v
             }
         }
         return Reapplied(locked, updatesAllowed)
+    }
+
+    /**
+     * Records those of the [wanted] apps that are already locked, e.g. by a version that did not record its locks, and
+     * forgets apps that are not locked anymore, e.g. as they were uninstalled.
+     */
+    private suspend fun updateLockedPackages(wanted: List<String>) = mutex.withLock {
+        val recorded = settings.lockedPackages
+        for (packageName in recorded + wanted) {
+            val locked = status(packageName).locked
+            if (locked != packageName in recorded) settings.setLocked(packageName, locked)
+        }
     }
 
     companion object {

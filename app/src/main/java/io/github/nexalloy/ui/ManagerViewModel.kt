@@ -118,18 +118,17 @@ class ManagerViewModel(application: Application) : AndroidViewModel(application)
     /** Re-reads bundles, sources and the scope. */
     fun refresh() {
         val manager = manager
+        val installed = manager?.readInstalled()
         _state.update { state ->
             state.copy(
                 sources = store.all(),
-                bundles = manager?.let { runCatching { it.installed }.getOrNull() }.orEmpty(),
+                bundles = installed?.getOrNull().orEmpty(),
                 missingScope = manager?.let { runCatching { it.missingScope() }.getOrNull() }.orEmpty(),
             )
         }
-        if (manager != null) {
+        if (installed != null) {
             // The background check and the Play update lock read these without the module's service.
-            settings.recommendedVersions = _state.value.bundles.filter { it.enabled }
-                .flatMap { bundle -> bundle.apps.keys.mapNotNull { pkg -> bundle.recommendedVersion(pkg)?.let { pkg to it } } }
-                .toMap()
+            guard.updateRecommendedVersions(installed)
             viewModelScope.launch { runCatching { guard.reapply() } }
         }
     }

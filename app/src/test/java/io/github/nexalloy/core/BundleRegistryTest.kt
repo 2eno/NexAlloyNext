@@ -2,9 +2,11 @@ package io.github.nexalloy.core
 
 import android.content.SharedPreferences
 import io.github.nexalloy.AppTarget
+import org.json.JSONException
 import java.lang.reflect.Proxy
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 
 class BundleRegistryTest {
@@ -55,6 +57,13 @@ class BundleRegistryTest {
         assertEquals(emptyList(), BundleRegistry.read(prefs("not json")))
         assertEquals(emptyList(), BundleRegistry.read(prefs("{}")))
         assertEquals(emptyList(), BundleRegistry.read(prefs("[]")))
+    }
+
+    @Test
+    fun strictReadTellsACorruptRegistryFromAnEmptyOne() {
+        assertEquals(emptyList(), BundleRegistry.readOrThrow(prefs()))
+        assertEquals(emptyList(), BundleRegistry.readOrThrow(prefs("[]")))
+        assertFailsWith<JSONException> { BundleRegistry.readOrThrow(prefs("not json")) }
     }
 
     @Test
