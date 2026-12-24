@@ -52,7 +52,11 @@ class UpdateWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         val reapplied = runCatching { PlayUpdateGuard(context, settings).reapply() }.getOrNull()
         if (settings.notifyPatchUpdates && reapplied != null && reapplied.updatesAllowed.isNotEmpty()) {
             val apps = reapplied.updatesAllowed.map { (packageName, version) -> "${label(context, packageName)} v$version" }
-            UpdateNotifications.compatibleVersions(context, apps)
+            if (UpdateNotifications.compatibleVersions(context, apps)) {
+                for (packageName in reapplied.updatesAllowed.keys) {
+                    settings.setLastNotified("reapplied_$packageName", reapplied.updatesAllowed[packageName] ?: "")
+                }
+            }
         }
         return Result.success()
     }

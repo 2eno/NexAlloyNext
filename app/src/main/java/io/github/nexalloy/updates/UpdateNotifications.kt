@@ -15,7 +15,7 @@ import io.github.nexalloy.ui.MainActivity
 
 /** Functional interface for posting a notification. Used for testability. */
 internal interface NotificationPoster {
-    fun post(context: Context, channel: String, id: Int, title: String, text: String): Boolean
+    fun post(context: Context, channel: String, id: Int, title: String, text: String, destination: String): Boolean
 }
 
 /** Notifications about updates of NexAlloy and of patch sources. */
@@ -54,55 +54,56 @@ object UpdateNotifications {
         id: Int,
         title: String,
         text: String,
-        poster: NotificationPoster?,
-    ): Boolean = (poster ?: _poster).post(context, channel, id, title, text)
+        destination: String,
+    ): Boolean = _poster.post(context, channel, id, title, text, destination)
 
     fun appUpdate(
         context: Context,
         release: AppRelease,
-        title: String? = null,
-        text: String? = null,
     ): Boolean = postNotification(
         context, CHANNEL_APP, ID_APP,
-        title ?: context.getString(R.string.notification_app_update_title, release.tag),
-        text ?: context.getString(R.string.notification_app_update_text),
-        null,
+        context.getString(R.string.notification_app_update_title, release.tag),
+        context.getString(R.string.notification_app_update_text),
+        MainActivity.DESTINATION_HOME,
     )
 
     fun patchUpdates(
         context: Context,
         sources: List<String>,
-        title: String? = null,
     ): Boolean = postNotification(
         context, CHANNEL_PATCHES, ID_PATCHES,
-        title ?: context.getString(R.string.notification_patch_update_title),
+        context.getString(R.string.notification_patch_update_title),
         sources.joinToString(),
-        null,
+        MainActivity.DESTINATION_PATCHES,
     )
 
     /** Apps whose Play updates are locked and whose patches now support a newer version. */
     fun compatibleVersions(
         context: Context,
         apps: List<String>,
-        title: String? = null,
     ): Boolean = postNotification(
         context, CHANNEL_PATCHES, ID_COMPATIBLE,
-        title ?: context.getString(R.string.notification_compatible_title),
+        context.getString(R.string.notification_compatible_title),
         apps.joinToString(),
-        null,
+        MainActivity.DESTINATION_HOME,
     )
 }
 
 /** Default poster that uses Android's NotificationManagerCompat. */
 internal object AndroidNotificationPoster : NotificationPoster {
-    override fun post(context: Context, channel: String, id: Int, title: String, text: String): Boolean {
+    override fun post(context: Context, channel: String, id: Int, title: String, text: String, destination: String): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) return false
         if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
         UpdateNotifications.createChannels(context)
+        val channelManager = context.getSystemService(NotificationManager::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nc = channelManager.getNotificationChannel(channel)
+            if (nc != null && nc.importance == NotificationManager.IMPORTANCE_NONE) return false
+        }
         val intent = Intent(context, MainActivity::class.java)
-            .putExtra(MainActivity.EXTRA_DESTINATION, MainActivity.DESTINATION_HOME)
+            .putExtra(MainActivity.EXTRA_DESTINATION, destination)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         val notification = NotificationCompat.Builder(context, channel)
             .setSmallIcon(R.drawable.ic_notification)
