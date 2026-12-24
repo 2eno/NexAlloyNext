@@ -132,6 +132,50 @@ class BundleManagerInstallTest {
         assertEquals(content, File(env.localDir, installed.fileName).readText())
     }
 
+    private fun gitHubBundle(fetchSidecar: (String) -> String) = SourceClient.parseGitHubReleases(
+        """[{"tag_name":"v1","assets":[
+            {"name":"b.nxb","browser_download_url":"https://x/b.nxb"},
+            {"name":"b.nxb.sha256","browser_download_url":"https://x/b.sha"}]}]""",
+        "o/r", false, fetchSidecar,
+    ).bundles.single()
+
+    private fun jsonBundle(extra: String = "") =
+        SourceClient.parseJsonRelease("""{"download_url":"https://x/b.nxb"$extra}""", "u").bundles.single()
+
+    private fun assertRefused(bundle: SourceBundle) {
+        val env = FakeEnv(); val old = setup(env)
+        val e = assertFailsWith<InvalidBundleException> {
+            BundleManager(env).install(bundle, "src") { error("must not be downloaded") }
+        }
+        assertTrue("b.nxb" in e.message!! && "checksum" in e.message!!, e.message)
+        assertOldIntact(env, old)
+    }
+
+    @Test
+    fun refusesBundleWhoseSidecarCannotBeFetched() = assertRefused(gitHubBundle { throw java.io.IOException("timeout") })
+
+    @Test
+    fun refusesBundleWhoseSidecarIsInvalid() = assertRefused(gitHubBundle { "<html>" })
+
+    @Test
+    fun refusesBundleWhoseJsonChecksumIsMalformed() = assertRefused(jsonBundle(""","sha256":"zz""""))
+
+    @Test
+    fun installsSourceBundleWithoutChecksum() {
+        val env = FakeEnv(); setup(env)
+        val installed = BundleManager(env).install(jsonBundle(), "src") { content.byteInputStream() }
+        assertEquals(listOf(installed), env.registry)
+    }
+
+    @Test
+    fun verifiesTheChecksumOfASourceBundle() {
+        val env = FakeEnv(); val old = setup(env)
+        assertFailsWith<InvalidBundleException> {
+            BundleManager(env).install(gitHubBundle { "b".repeat(64) }, "src") { content.byteInputStream() }
+        }
+        assertOldIntact(env, old)
+    }
+
     /** An install on another thread whose input stops mid-read until [finish]. */
     private inner class BlockedInstall(manager: BundleManager) {
         private val reading = CountDownLatch(1)
