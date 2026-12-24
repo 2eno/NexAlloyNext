@@ -57,36 +57,57 @@ object UpdateNotifications {
         destination: String,
     ): Boolean = _poster.post(context, channel, id, title, text, destination)
 
-    fun appUpdate(
+    /** Internal overload that accepts pre-built strings; used by tests to avoid Context.getString() mocking. */
+    internal fun appUpdate(
         context: Context,
         release: AppRelease,
+        title: String,
+        text: String,
     ): Boolean = postNotification(
         context, CHANNEL_APP, ID_APP,
-        context.getString(R.string.notification_app_update_title, release.tag),
-        context.getString(R.string.notification_app_update_text),
+        title, text,
         MainActivity.DESTINATION_HOME,
     )
 
-    fun patchUpdates(
+    /** Post an app-update notification using resource strings. */
+    fun appUpdate(context: Context, release: AppRelease): Boolean =
+        appUpdate(context, release,
+            context.getString(R.string.notification_app_update_title, release.tag),
+            context.getString(R.string.notification_app_update_text))
+
+    /** Internal overload that accepts pre-built strings; used by tests to avoid Context.getString() mocking. */
+    internal fun patchUpdates(
         context: Context,
-        sources: List<String>,
+        title: String,
+        text: String,
     ): Boolean = postNotification(
         context, CHANNEL_PATCHES, ID_PATCHES,
-        context.getString(R.string.notification_patch_update_title),
-        sources.joinToString(),
+        title, text,
         MainActivity.DESTINATION_PATCHES,
     )
 
-    /** Apps whose Play updates are locked and whose patches now support a newer version. */
-    fun compatibleVersions(
+    /** Post a patch-update notification for the given sources. */
+    fun patchUpdates(context: Context, sources: List<String>): Boolean =
+        patchUpdates(context,
+            context.getString(R.string.notification_patch_update_title),
+            sources.joinToString())
+
+    /** Internal overload that accepts pre-built strings; used by tests to avoid Context.getString() mocking. */
+    internal fun compatibleVersions(
         context: Context,
-        apps: List<String>,
+        title: String,
+        text: String,
     ): Boolean = postNotification(
         context, CHANNEL_PATCHES, ID_COMPATIBLE,
-        context.getString(R.string.notification_compatible_title),
-        apps.joinToString(),
+        title, text,
         MainActivity.DESTINATION_HOME,
     )
+
+    /** Apps whose Play updates are locked and whose patches now support a newer version. */
+    fun compatibleVersions(context: Context, apps: List<String>): Boolean =
+        compatibleVersions(context,
+            context.getString(R.string.notification_compatible_title),
+            apps.joinToString())
 }
 
 /** Default poster that uses Android's NotificationManagerCompat. */

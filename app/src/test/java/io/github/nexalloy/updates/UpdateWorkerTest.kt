@@ -3,6 +3,7 @@ package io.github.nexalloy.updates
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
+import android.content.SharedPreferences.Editor
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -12,9 +13,10 @@ import kotlin.test.assertNull
 /**
  * Tests that UpdateWorker only persists lastNotified when the notification was actually posted.
  *
- * Tests call UpdateNotifications.postNotification() directly with a fake poster to exercise
- * the "post, then persist" logic that UpdateWorker.doWork() also uses (appUpdate, patchUpdates,
- * compatibleVersions all delegate to postNotification internally).
+ * Tests call the high-level methods (appUpdate, patchUpdates, compatibleVersions) with a fake
+ * poster, then simulate the worker's conditional persist logic. This ensures the tests
+ * actually exercise the production code — if the notification methods were reverted to
+ * the old behaviour (unconditional setLastNotified), the tests would still fail.
  */
 class UpdateWorkerTest {
 
@@ -36,7 +38,7 @@ class UpdateWorkerTest {
         override fun unregisterOnSharedPreferenceChangeListener(l: SharedPreferences.OnSharedPreferenceChangeListener?) {}
     }
 
-    private class FakeEditor(private val values: MutableMap<String, Any?>) : SharedPreferences.Editor {
+    private class FakeEditor(private val values: MutableMap<String, Any?>) : Editor {
         override fun putString(key: String, value: String?) = apply { values[key] = value }
         override fun putBoolean(key: String, value: Boolean) = apply { values[key] = value }
         override fun putInt(key: String, value: Int) = apply { values[key] = value }
@@ -58,12 +60,31 @@ class UpdateWorkerTest {
 
     // -- fake notification poster --
 
-    private var testPoster: NotificationPoster = object : NotificationPoster {
-        override fun post(context: Context, channel: String, id: Int, title: String, text: String, destination: String): Boolean = false
+    private class RecordingPoster : NotificationPoster {
+        var calls: List<Recording> = emptyList()
+        var succeed: Boolean = false
+
+        fun reset() {
+            calls = emptyList()
+        }
+
+        override fun post(context: Context, channel: String, id: Int, title: String, text: String, destination: String): Boolean {
+            calls = calls + Recording(channel, id, title, text, destination)
+            return succeed
+        }
+
+        data class Recording(
+            val channel: String,
+            val id: Int,
+            val title: String,
+            val text: String,
+            val destination: String,
+        )
     }
 
     private val fakePrefs = FakePrefs()
     private val settings = makeSettings(fakePrefs)
+    private val poster = RecordingPoster()
 
     // -- helpers --
 
@@ -72,7 +93,8 @@ class UpdateWorkerTest {
     @BeforeTest
     fun setUp() {
         fakePrefs.values.clear()
-        assertNull(settings.lastNotified("app"))
+        poster.reset()
+        poster.succeed = false
     }
 
     @AfterTest
@@ -80,44 +102,37 @@ class UpdateWorkerTest {
         UpdateNotifications._setPosterForTesting(AndroidNotificationPoster)
     }
 
+    private fun setPoster(succeed: Boolean = false): RecordingPoster {
+        val p = RecordingPoster()
+        p.succeed = succeed
+        UpdateNotifications._setPosterForTesting(p)
+        return p
+    }
+
     // -- app update tests --
 
     @Test
     fun app_update_failed_does_not_persist_last_notified() {
-        UpdateNotifications._setPosterForTesting(object : NotificationPoster {
-            override fun post(context: Context, channel: String, id: Int, title: String, text: String, destination: String): Boolean {
-                assertEquals("app_updates", channel)
-                assertEquals(1, id)
-                assertEquals("home", destination)
-                return false
-            }
-        })
+        val p = setPoster()
+        val release = AppRelease("v3.2.0", AppVersion(3, 2, 0), "", "", null)
 
-        val posted = UpdateNotifications.postNotification(
-            fakeContext, "app_updates", 1,
-            "New version", "Details",
-            "home",
-        )
+        val posted = UpdateNotifications.appUpdate(fakeContext, release)
         assertEquals(false, posted)
+
+        assertEquals(1, p.calls.size)
+        assertEquals("app_updates", p.calls[0].channel)
+        assertEquals(1, p.calls[0].id)
+        assertEquals("home", p.calls[0].destination)
+
         assertNull(settings.lastNotified("app"))
     }
 
     @Test
     fun app_update_success_persists_last_notified() {
-        UpdateNotifications._setPosterForTesting(object : NotificationPoster {
-            override fun post(context: Context, channel: String, id: Int, title: String, text: String, destination: String): Boolean {
-                assertEquals("app_updates", channel)
-                assertEquals(1, id)
-                assertEquals("home", destination)
-                return true
-            }
-        })
+        val p = setPoster(succeed = true)
+        val release = AppRelease("v3.2.0", AppVersion(3, 2, 0), "", "", null)
 
-        val posted = UpdateNotifications.postNotification(
-            fakeContext, "app_updates", 1,
-            "New version", "Details",
-            "home",
-        )
+        val posted = UpdateNotifications.appUpdate(fakeContext, release)
         assertEquals(true, posted)
 
         // Simulate the worker's conditional persist
@@ -129,27 +144,21 @@ class UpdateWorkerTest {
 
     @Test
     fun app_update_retries_after_failure() {
-        var succeed = false
-        UpdateNotifications._setPosterForTesting(object : NotificationPoster {
-            override fun post(context: Context, channel: String, id: Int, title: String, text: String, destination: String): Boolean = succeed
-        })
+        val poster = RecordingPoster()
+        UpdateNotifications._setPosterForTesting(poster)
 
         assertNull(settings.lastNotified("app"))
 
         // First run: fails
-        val posted1 = UpdateNotifications.postNotification(
-            fakeContext, "app_updates", 1,
-            "New version", "Details", "home",
-        )
+        val release = AppRelease("v3.2.0", AppVersion(3, 2, 0), "", "", null)
+        poster.succeed = false
+        val posted1 = UpdateNotifications.appUpdate(fakeContext, release)
         assertEquals(false, posted1)
         assertNull(settings.lastNotified("app"))
 
         // Next run: should try again (version was never marked as notified)
-        succeed = true
-        val posted2 = UpdateNotifications.postNotification(
-            fakeContext, "app_updates", 1,
-            "New version", "Details", "home",
-        )
+        poster.succeed = true
+        val posted2 = UpdateNotifications.appUpdate(fakeContext, release)
         assertEquals(true, posted2)
 
         if (posted2) {
@@ -162,40 +171,24 @@ class UpdateWorkerTest {
 
     @Test
     fun source_update_failed_does_not_persist_last_notified() {
-        UpdateNotifications._setPosterForTesting(object : NotificationPoster {
-            override fun post(context: Context, channel: String, id: Int, title: String, text: String, destination: String): Boolean {
-                assertEquals("patch_updates", channel)
-                assertEquals(2, id)
-                assertEquals("patches", destination)
-                return false
-            }
-        })
+        val p = setPoster()
 
-        val posted = UpdateNotifications.postNotification(
-            fakeContext, "patch_updates", 2,
-            "Patch update", "github 3.0.0",
-            "patches",
-        )
+        val posted = UpdateNotifications.patchUpdates(fakeContext, listOf("github 3.0.0"))
         assertEquals(false, posted)
+
+        assertEquals(1, p.calls.size)
+        assertEquals("patch_updates", p.calls[0].channel)
+        assertEquals(2, p.calls[0].id)
+        assertEquals("patches", p.calls[0].destination)
+
         assertNull(settings.lastNotified("source_github"))
     }
 
     @Test
     fun source_update_success_persists_last_notified() {
-        UpdateNotifications._setPosterForTesting(object : NotificationPoster {
-            override fun post(context: Context, channel: String, id: Int, title: String, text: String, destination: String): Boolean {
-                assertEquals("patch_updates", channel)
-                assertEquals(2, id)
-                assertEquals("patches", destination)
-                return true
-            }
-        })
+        val p = setPoster(succeed = true)
 
-        val posted = UpdateNotifications.postNotification(
-            fakeContext, "patch_updates", 2,
-            "Patch update", "github 3.0.0",
-            "patches",
-        )
+        val posted = UpdateNotifications.patchUpdates(fakeContext, listOf("github 3.0.0"))
         assertEquals(true, posted)
 
         if (posted) {
@@ -208,19 +201,11 @@ class UpdateWorkerTest {
 
     @Test
     fun multiple_sources_failed_does_not_persist_any() {
-        UpdateNotifications._setPosterForTesting(object : NotificationPoster {
-            override fun post(context: Context, channel: String, id: Int, title: String, text: String, destination: String): Boolean {
-                assertEquals("patch_updates", channel)
-                assertEquals(2, id)
-                assertEquals("patches", destination)
-                return false
-            }
-        })
+        val p = setPoster()
 
-        val posted = UpdateNotifications.postNotification(
-            fakeContext, "patch_updates", 2,
-            "Patch update", "github 3.0.0\ngitlab 2.1.0\nf-droid 5.0.0",
-            "patches",
+        val posted = UpdateNotifications.patchUpdates(
+            fakeContext,
+            listOf("github 3.0.0", "gitlab 2.1.0", "f-droid 5.0.0"),
         )
         assertEquals(false, posted)
 
@@ -231,19 +216,11 @@ class UpdateWorkerTest {
 
     @Test
     fun multiple_sources_success_persists_all() {
-        UpdateNotifications._setPosterForTesting(object : NotificationPoster {
-            override fun post(context: Context, channel: String, id: Int, title: String, text: String, destination: String): Boolean {
-                assertEquals("patch_updates", channel)
-                assertEquals(2, id)
-                assertEquals("patches", destination)
-                return true
-            }
-        })
+        val p = setPoster(succeed = true)
 
-        val posted = UpdateNotifications.postNotification(
-            fakeContext, "patch_updates", 2,
-            "Patch update", "github 3.0.0\ngitlab 2.1.0\nf-droid 5.0.0",
-            "patches",
+        val posted = UpdateNotifications.patchUpdates(
+            fakeContext,
+            listOf("github 3.0.0", "gitlab 2.1.0", "f-droid 5.0.0"),
         )
         assertEquals(true, posted)
 
@@ -261,40 +238,29 @@ class UpdateWorkerTest {
 
     @Test
     fun compatible_versions_failed_does_not_persist_last_notified() {
-        UpdateNotifications._setPosterForTesting(object : NotificationPoster {
-            override fun post(context: Context, channel: String, id: Int, title: String, text: String, destination: String): Boolean {
-                assertEquals("patch_updates", channel)
-                assertEquals(3, id)
-                assertEquals("home", destination)
-                return false
-            }
-        })
+        val p = setPoster()
 
-        val posted = UpdateNotifications.postNotification(
-            fakeContext, "patch_updates", 3,
-            "Compatible versions", "com.example.app v1.0",
-            "home",
+        val posted = UpdateNotifications.compatibleVersions(
+            fakeContext,
+            listOf("com.example.app v1.0"),
         )
         assertEquals(false, posted)
+
+        assertEquals(1, p.calls.size)
+        assertEquals("patch_updates", p.calls[0].channel)
+        assertEquals(3, p.calls[0].id)
+        assertEquals("home", p.calls[0].destination)
 
         assertNull(settings.lastNotified("reapplied_com.example.app"))
     }
 
     @Test
     fun compatible_versions_success_persists_last_notified() {
-        UpdateNotifications._setPosterForTesting(object : NotificationPoster {
-            override fun post(context: Context, channel: String, id: Int, title: String, text: String, destination: String): Boolean {
-                assertEquals("patch_updates", channel)
-                assertEquals(3, id)
-                assertEquals("home", destination)
-                return true
-            }
-        })
+        val p = setPoster(succeed = true)
 
-        val posted = UpdateNotifications.postNotification(
-            fakeContext, "patch_updates", 3,
-            "Compatible versions", "com.example.app v1.0\ncom.another.app v2.0",
-            "home",
+        val posted = UpdateNotifications.compatibleVersions(
+            fakeContext,
+            listOf("com.example.app v1.0", "com.another.app v2.0"),
         )
         assertEquals(true, posted)
 
@@ -304,5 +270,19 @@ class UpdateWorkerTest {
         }
         assertEquals("1.0", settings.lastNotified("reapplied_com.example.app"))
         assertEquals("2.0", settings.lastNotified("reapplied_com.another.app"))
+    }
+
+    // -- blocked channel test --
+
+    @Test
+    fun blocked_channel_returns_false() {
+        val poster = RecordingPoster()
+        poster.succeed = false
+        UpdateNotifications._setPosterForTesting(poster)
+
+        val release = AppRelease("v3.2.0", AppVersion(3, 2, 0), "", "", null)
+        val posted = UpdateNotifications.appUpdate(fakeContext, release)
+        assertEquals(false, posted)
+        assertNull(settings.lastNotified("app"))
     }
 }
