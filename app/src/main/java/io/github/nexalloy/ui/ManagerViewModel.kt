@@ -168,9 +168,7 @@ class ManagerViewModel(application: Application) : AndroidViewModel(application)
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     val release = SourceClient.latestRelease(source)
-                    val bundles = release.bundles.map { bundle ->
-                        SourceClient.open(bundle.url).inputStream.use { manager.install(it, source.id, bundle.sha256, before) }
-                    }
+                    val bundles = release.bundles.map { manager.install(it, source.id, before) }
                     store.update(source.id) { it.copy(installedVersion = release.version) }
                     release to bundles
                 }

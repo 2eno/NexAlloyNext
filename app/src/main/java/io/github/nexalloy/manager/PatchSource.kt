@@ -19,6 +19,7 @@ import java.util.UUID
  * { "version": "1.2.0", "download_url": "https://…/bundle.nxb", "description": "changelog", "sha256": "<hex>" }
  * ```
  * `sha256` is optional. GitHub assets provide it as their `digest` or a `<name>.sha256` companion asset.
+ * A bundle whose stated checksum cannot be fetched or parsed is not installed.
  */
 data class PatchSource(
     val id: String,
@@ -70,8 +71,16 @@ class SourceRelease(
     val bundles: List<SourceBundle>,
 )
 
-/** A bundle file of a release; [sha256] is the hex hash the source states for it, if any. */
-data class SourceBundle(val fileName: String, val url: String, val sha256: String? = null)
+/**
+ * A bundle file of a release; [sha256] is the hex hash the source states for it, if any.
+ * If it states one that cannot be fetched or parsed, [checksumError] says why and the bundle must not be installed.
+ */
+data class SourceBundle(
+    val fileName: String,
+    val url: String,
+    val sha256: String? = null,
+    val checksumError: String? = null,
+)
 
 /** Persists the configured sources in the manager's own preferences. */
 class SourceStore(private val prefs: SharedPreferences) {
@@ -149,9 +158,21 @@ object SourceClient {
             val bundles = all.filter { it.getString("name").endsWith(BUNDLE_EXTENSION) }.map { asset ->
                 val name = asset.getString("name")
                 val sidecar = all.find { it.getString("name") == "$name.sha256" }
-                val hash = asset.optString("digest").takeIf { it.startsWith("sha256:") }?.let { parseSha256(it.removePrefix("sha256:")) }
-                    ?: sidecar?.let { runCatching { parseSha256(fetch(it.getString("browser_download_url"))) }.getOrNull() }
-                SourceBundle(name, asset.getString("browser_download_url"), hash)
+                val digest = asset.optString("digest").takeIf { it.startsWith("sha256:") }?.removePrefix("sha256:")
+                val url = asset.getString("browser_download_url")
+                val digestHash = parseSha256(digest)
+                when {
+                    digestHash != null -> SourceBundle(name, url, digestHash)
+                    // A failure is kept for the install, so it does not break the update check.
+                    sidecar != null -> runCatching { fetch(sidecar.getString("browser_download_url")) }.fold(
+                        onSuccess = { bundleWithChecksum(name, url, it) },
+                        onFailure = {
+                            SourceBundle(name, url, checksumError = "The SHA-256 checksum of $name could not be fetched: ${it.message ?: it}")
+                        },
+                    )
+                    digest != null -> bundleWithChecksum(name, url, digest)
+                    else -> SourceBundle(name, url)
+                }
             }
             if (bundles.isEmpty()) continue
             return SourceRelease(
@@ -170,11 +191,25 @@ object SourceClient {
         val json = JSONObject(body)
         val downloadUrl = json.optString("download_url").takeIf { it.isNotEmpty() }
             ?: throw SourceException("$url has no download_url")
+        val fileName = downloadUrl.substringAfterLast('/')
+        // isNull: Android's optString turns an explicit null into "null".
+        val checksum = if (json.isNull("sha256")) "" else json.optString("sha256")
         return SourceRelease(
             version = json.optString("version", downloadUrl),
             changelog = json.optString("description"),
             pageUrl = null,
-            bundles = listOf(SourceBundle(downloadUrl.substringAfterLast('/'), downloadUrl, parseSha256(json.optString("sha256")))),
+            bundles = listOf(
+                if (checksum.isEmpty()) SourceBundle(fileName, downloadUrl) else bundleWithChecksum(fileName, downloadUrl, checksum)
+            ),
+        )
+    }
+
+    /** A bundle whose source states the checksum [text], which may turn out to be malformed. */
+    private fun bundleWithChecksum(fileName: String, url: String, text: String): SourceBundle {
+        val hash = parseSha256(text)
+        return SourceBundle(
+            fileName, url, hash,
+            checksumError = if (hash == null) "The SHA-256 checksum stated for $fileName is not valid" else null,
         )
     }
 

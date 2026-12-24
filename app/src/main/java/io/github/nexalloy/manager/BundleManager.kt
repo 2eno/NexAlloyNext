@@ -81,6 +81,20 @@ class BundleManager internal constructor(private val env: Env) {
         }
     }
 
+    /**
+     * Downloads and installs a [bundle] of the source [sourceId], see the other overload.
+     * Rejected with [InvalidBundleException] before the download if the source states an unusable checksum.
+     */
+    fun install(
+        bundle: SourceBundle,
+        sourceId: String,
+        installedBefore: List<InstalledBundle> = installed,
+        open: (String) -> InputStream = { SourceClient.open(it).inputStream },
+    ): InstalledBundle {
+        bundle.checksumError?.let { throw InvalidBundleException(it) }
+        return open(bundle.url).use { install(it, sourceId, bundle.sha256, installedBefore) }
+    }
+
     /** Validates, publishes and registers the downloaded bundle. The caller holds the [lock]. */
     private fun commit(tmp: File, hash: String, sourceId: String?, installedBefore: List<InstalledBundle>): InstalledBundle {
         val manifest = env.readManifest(tmp)
