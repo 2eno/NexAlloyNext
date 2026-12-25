@@ -98,6 +98,11 @@ class SourceStore(private val prefs: SharedPreferences) {
 
     fun get(id: String) = all().find { it.id == id }
 
+    /** Creates a source from [name] and [url] and saves it. Returns the source, or the failure if [url] was rejected. */
+    fun add(name: String, url: String, prerelease: Boolean): Result<PatchSource> = runCatching {
+        PatchSource.create(name.trim().ifEmpty { url.trim().substringAfterLast('/') }, url.trim(), prerelease)
+    }.onSuccess { save(it) }
+
     fun save(source: PatchSource) = synchronized(lock) { write(all().filter { it.id != source.id } + source) }
 
     fun remove(id: String) = synchronized(lock) { write(all().filter { it.id != id }) }

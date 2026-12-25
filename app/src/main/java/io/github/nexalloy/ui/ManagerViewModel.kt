@@ -186,13 +186,13 @@ class ManagerViewModel(application: Application) : AndroidViewModel(application)
 
     fun updateAll() = _state.value.sourcesWithUpdates.forEach(::install)
 
-    fun addSource(name: String, url: String, prerelease: Boolean) {
-        val trimmed = url.trim()
-        if (trimmed.isEmpty()) return
-        val source = PatchSource.create(name.trim().ifEmpty { trimmed.substringAfterLast('/') }, trimmed, prerelease)
-        store.save(source)
+    /** Adds and installs a source. Returns false if [url] was rejected and nothing was saved. */
+    fun addSource(name: String, url: String, prerelease: Boolean): Boolean {
+        if (url.isBlank()) return false
+        val source = store.add(name, url, prerelease).getOrElse { return false }
         refresh()
         install(source)
+        return true
     }
 
     fun removeSource(source: PatchSource) {

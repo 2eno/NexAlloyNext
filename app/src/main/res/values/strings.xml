@@ -47,6 +47,7 @@
     <string name="source_checking">Checking for updates…</string>
     <string name="source_installing">Installing…</string>
     <string name="source_error">Error: %s</string>
+    <string name="source_https_required">Only HTTPS URLs are allowed.</string>
     <string name="source_available">Not installed · latest %s</string>
     <string name="source_update_available">Installed %1$s · update to %2$s</string>
     <string name="source_up_to_date">Installed %s · up to date</string>
