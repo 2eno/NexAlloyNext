@@ -10,9 +10,7 @@ agp = "9.2.1"
 xposed = "82"
 libxposed = "102.0.0"
 annotation = "1.10.0"
-junit = "6.1.0"
 flatbuffers = "25.2.10"
-
 
 [libraries]
 compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "composeBom" }
