@@ -11,9 +11,10 @@ jobs:
 
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # Only the push to main creates the nightly release and needs write access.
     permissions:
-      contents: ${{ github.event_name == 'push' && 'write' || 'read' }}
+      contents: read
+    outputs:
+      signed: ${{ steps.release.outcome == 'success' }}
 
     steps:
     - uses: actions/checkout@v6
@@ -58,8 +59,13 @@ jobs:
       run: ./gradlew :app:assembleDebug
 
     - name: Build release module
+      id: release
       if: hashFiles('signing.properties') != ''
       run: ./gradlew :app:assembleRelease
+
+    - name: Delete signing material
+      if: always()
+      run: rm -f key.jks signing.properties
 
     - name: Upload module
       uses: actions/upload-artifact@v7
@@ -67,12 +73,37 @@ jobs:
         name: nexalloy-ci-debug-apk
         path: app/build/outputs/apk/debug
 
+    - name: Upload release module
+      if: github.event_name == 'push' && steps.release.outcome == 'success'
+      uses: actions/upload-artifact@v7
+      with:
+        name: nexalloy-ci-release-apk
+        path: app/build/outputs/apk/release/app-release.apk
+
+  # Separate job, so that only the push to main gets a token with write access.
+  nightly:
+
+    needs: build
+    if: github.event_name == 'push' && needs.build.outputs.signed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+    - uses: actions/checkout@v6
+
+    - name: Download release module
+      uses: actions/download-artifact@v8
+      with:
+        name: nexalloy-ci-release-apk
+        path: release
+
     - name: Create AutoBuild Release
-      if: github.event_name == 'push' && hashFiles('signing.properties') != ''
       run: |
         GIT_DESCRIBE=$(git rev-parse --short HEAD)
         mkdir autobuild
-        cp app/build/outputs/apk/release/app-release.apk autobuild/NexAlloyNext-${GIT_DESCRIBE}.apk
+        cp release/app-release.apk autobuild/NexAlloyNext-${GIT_DESCRIBE}.apk
         gh release delete autobuild --cleanup-tag --yes || true
         gh release create autobuild autobuild/* \
           --prerelease \
@@ -81,7 +112,3 @@ jobs:
           --notes "Nightly build from commit ${GIT_DESCRIBE}."
       env:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-    - name: Delete signing material
-      if: always()
-      run: rm -f key.jks signing.properties

@@ -66,6 +66,10 @@ jobs:
     - name: Build module and patcher API
       run: ./gradlew :app:assembleRelease :patcher:publishAllPublicationsToReleaseRepository
 
+    - name: Delete signing material
+      if: always()
+      run: rm -f key.jks signing.properties
+
     - name: Create release
       run: |
         mkdir release
@@ -106,7 +110,3 @@ jobs:
       env:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         PATTERN: ${{ inputs.delete }}
-
-    - name: Delete signing material
-      if: always()
-      run: rm -f key.jks signing.properties
