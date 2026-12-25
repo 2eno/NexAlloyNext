@@ -3,6 +3,8 @@ package io.github.nexalloy.manager
 import io.github.libxposed.service.XposedService
 import io.github.nexalloy.AppPatchInfo
 import io.github.nexalloy.core.BundleManifest
+import io.github.nexalloy.core.BundleRegistry
+import io.github.nexalloy.core.FakeRemotePreferences
 import io.github.nexalloy.core.InstalledBundle
 import io.github.nexalloy.core.InvalidBundleException
 import java.io.File
@@ -23,7 +25,7 @@ class BundleManagerInstallTest {
     private lateinit var content: String
     private val root = Files.createTempDirectory("bm").toFile()
 
-    private inner class FakeEnv : BundleManager.Env {
+    private open inner class FakeEnv : BundleManager.Env {
         override val cacheDir = File(root, "cache").apply { mkdirs() }
         override val localDir = File(root, "local").apply { mkdirs() }
         val registry = mutableListOf<InstalledBundle>()
@@ -57,6 +59,13 @@ class BundleManagerInstallTest {
         override val scope = emptyList<String>()
         override fun isInstalled(packageName: String) = false
         override fun requestScope(packages: List<String>, listener: XposedService.OnScopeEventListener) {}
+    }
+
+    /** Keeps the registry in preferences like the real one, so a write can fail by `commit()` returning false. */
+    private inner class PrefsEnv : FakeEnv() {
+        val preferences = FakeRemotePreferences()
+        override fun readRegistry() = BundleRegistry.read(preferences.prefs)
+        override fun writeRegistry(bundles: List<InstalledBundle>) = BundleRegistry.write(preferences.prefs, bundles)
     }
 
     private fun manifest(id: String) = BundleManifest(id, id, "1", 1, "e.Entry", 1, "a", "d", 0x7e)
@@ -108,6 +117,49 @@ class BundleManagerInstallTest {
         val env = FakeEnv(); val old = setup(env); env.failWrite = true
         assertFailsWith<java.io.IOException> { BundleManager(env).installNew() }
         assertOldIntact(env, old)
+    }
+
+    /** An environment with one installed bundle whose registry can no longer be written. */
+    private fun setupFailingCommit(): Pair<PrefsEnv, InstalledBundle> {
+        val env = PrefsEnv(); val old = setup(env)
+        env.writeRegistry(listOf(old))
+        env.preferences.failCommit = true
+        return env to old
+    }
+
+    private fun assertStillInstalled(env: PrefsEnv, old: InstalledBundle) {
+        assertEquals(listOf(old), env.readRegistry())
+        assertEquals(listOf(old.fileName), env.localDir.list()!!.toList())
+        assertEquals(setOf(old.fileName), env.remote.keys)
+    }
+
+    @Test
+    fun failedCommitDuringUpdateKeepsPreviousBundleAndRemovesNewFiles() {
+        val (env, old) = setupFailingCommit()
+        env.manifests[content] = manifest(old.id)
+        assertFailsWith<java.io.IOException> { BundleManager(env).installNew() }
+        assertStillInstalled(env, old)
+    }
+
+    @Test
+    fun failedCommitDuringRenameKeepsPreviousBundleAndRemovesNewFiles() {
+        val (env, old) = setupFailingCommit()
+        assertFailsWith<java.io.IOException> { BundleManager(env).installNew() }
+        assertStillInstalled(env, old)
+    }
+
+    @Test
+    fun failedCommitDuringUninstallDeletesNoFiles() {
+        val (env, old) = setupFailingCommit()
+        assertFailsWith<java.io.IOException> { BundleManager(env).uninstall(old) }
+        assertStillInstalled(env, old)
+    }
+
+    @Test
+    fun failedCommitWhileTogglingIsReported() {
+        val (env, old) = setupFailingCommit()
+        assertFailsWith<java.io.IOException> { BundleManager(env).setEnabled(old, false) }
+        assertStillInstalled(env, old)
     }
 
     @Test
