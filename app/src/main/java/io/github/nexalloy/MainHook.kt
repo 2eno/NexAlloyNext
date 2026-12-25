@@ -64,7 +64,10 @@ class MainHook : XposedModule() {
             }
             // Register every bundle's resources before any patch adds them to a context.
             loaded.forEach { (info, _) -> BundleResources.register(info.apkPath) }
-            loaded.forEach { (info, patches) -> session.apply(info, patches) }
+            loaded.forEach { (info, patches) ->
+                runCatching { session.apply(info, patches) }
+                    .onFailure { session.reportBundleFailure(info.name, it) }
+            }
             session.finish()
         }
     }
