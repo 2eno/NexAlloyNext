@@ -104,15 +104,14 @@ class UpdateWorkerTest {
 
     @Test
     fun app_update_failed_does_not_persist_last_notified() {
-        val release = AppRelease("v3.2.0", AppVersion(3, 2, 0), "", "", null)
+        poster.succeed = false
 
         val posted = UpdateNotifications.notifySingleUpdate(
             fakeContext,
             UpdateNotifications.NotificationTarget.AppUpdate,
-            "Update available", "New version",
+            "NexAlloyNext v3.2.0 is available", "Tap to update the app.",
             settings,
-            "app", release.tag,
-            { _, _ -> poster.succeed && UpdateNotifications.appUpdate(fakeContext, release) },
+            "app", "v3.2.0",
         )
         assertEquals(false, posted)
         assertNull(settings.lastNotified("app"))
@@ -125,16 +124,14 @@ class UpdateWorkerTest {
 
     @Test
     fun app_update_success_persists_last_notified() {
-        val release = AppRelease("v3.2.0", AppVersion(3, 2, 0), "", "", null)
         poster.succeed = true
 
         val posted = UpdateNotifications.notifySingleUpdate(
             fakeContext,
             UpdateNotifications.NotificationTarget.AppUpdate,
-            "Update available", "New version",
+            "NexAlloyNext v3.2.0 is available", "Tap to update the app.",
             settings,
-            "app", release.tag,
-            { _, _ -> poster.succeed && UpdateNotifications.appUpdate(fakeContext, release) },
+            "app", "v3.2.0",
         )
         assertEquals(true, posted)
         assertEquals("v3.2.0", settings.lastNotified("app"))
@@ -142,8 +139,6 @@ class UpdateWorkerTest {
 
     @Test
     fun app_update_retries_after_failure() {
-        val release = AppRelease("v3.2.0", AppVersion(3, 2, 0), "", "", null)
-
         assertNull(settings.lastNotified("app"))
 
         // First run: fails
@@ -151,10 +146,9 @@ class UpdateWorkerTest {
         val posted1 = UpdateNotifications.notifySingleUpdate(
             fakeContext,
             UpdateNotifications.NotificationTarget.AppUpdate,
-            "Update available", "New version",
+            "NexAlloyNext v3.2.0 is available", "Tap to update the app.",
             settings,
-            "app", release.tag,
-            { _, _ -> poster.succeed && UpdateNotifications.appUpdate(fakeContext, release) },
+            "app", "v3.2.0",
         )
         assertEquals(false, posted1)
         assertNull(settings.lastNotified("app"))
@@ -164,10 +158,9 @@ class UpdateWorkerTest {
         val posted2 = UpdateNotifications.notifySingleUpdate(
             fakeContext,
             UpdateNotifications.NotificationTarget.AppUpdate,
-            "Update available", "New version",
+            "NexAlloyNext v3.2.0 is available", "Tap to update the app.",
             settings,
-            "app", release.tag,
-            { _, _ -> poster.succeed && UpdateNotifications.appUpdate(fakeContext, release) },
+            "app", "v3.2.0",
         )
         assertEquals(true, posted2)
         assertEquals("v3.2.0", settings.lastNotified("app"))
@@ -184,7 +177,7 @@ class UpdateWorkerTest {
             UpdateNotifications.NotificationTarget.PatchUpdate,
             "Updates available", "github 3.0.0",
             settings,
-            "source_github", "3.0.0",
+            sources = listOf("source_github" to "3.0.0"),
         )
         assertEquals(false, posted)
         assertNull(settings.lastNotified("source_github"))
@@ -204,7 +197,7 @@ class UpdateWorkerTest {
             UpdateNotifications.NotificationTarget.PatchUpdate,
             "Updates available", "github 3.0.0",
             settings,
-            "source_github", "3.0.0",
+            sources = listOf("source_github" to "3.0.0"),
         )
         assertEquals(true, posted)
         assertEquals("3.0.0", settings.lastNotified("source_github"))
@@ -265,7 +258,7 @@ class UpdateWorkerTest {
             UpdateNotifications.NotificationTarget.CompatibleVersions,
             "Compatible versions", "com.example.app v1.0",
             settings,
-            "reapplied_com.example.app", "1.0",
+            sources = listOf("reapplied_com.example.app" to "1.0"),
         )
         assertEquals(false, posted)
         assertNull(settings.lastNotified("reapplied_com.example.app"))
@@ -300,7 +293,6 @@ class UpdateWorkerTest {
     @Test
     fun destination_home_for_app_update() {
         poster.succeed = true
-        val release = AppRelease("v3.2.0", AppVersion(3, 2, 0), "", "", null)
 
         UpdateNotifications.notifySingleUpdate(
             fakeContext,
@@ -308,7 +300,6 @@ class UpdateWorkerTest {
             "Title", "Text",
             settings,
             "app", "v3.2.0",
-            { _, _ -> poster.succeed && UpdateNotifications.appUpdate(fakeContext, release) },
         )
 
         assertEquals("home", poster.calls[0].destination)
@@ -323,7 +314,7 @@ class UpdateWorkerTest {
             UpdateNotifications.NotificationTarget.PatchUpdate,
             "Title", "Text",
             settings,
-            "source_github", "3.0.0",
+            sources = listOf("source_github" to "3.0.0"),
         )
 
         assertEquals("patches", poster.calls[0].destination)
@@ -338,7 +329,7 @@ class UpdateWorkerTest {
             UpdateNotifications.NotificationTarget.CompatibleVersions,
             "Title", "Text",
             settings,
-            "reapplied_com.example", "1.0",
+            sources = listOf("reapplied_com.example" to "1.0"),
         )
 
         assertEquals("home", poster.calls[0].destination)

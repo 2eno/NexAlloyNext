@@ -8,6 +8,7 @@ import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import io.github.nexalloy.core.R
 import io.github.nexalloy.guard.PlayUpdateGuard
 import io.github.nexalloy.manager.SourceClient
 import io.github.nexalloy.manager.SourceStore
