@@ -90,14 +90,14 @@ class PatchSession(
             try {
                 executor.executePatches(patches)
             } finally {
+                executor.failedPatches.mapTo(failedPatches) { "${it.name} (${bundle.name})" }
                 executor.closeDexKit()
             }
-            executor.failedPatches.mapTo(failedPatches) { "${it.name} (${bundle.name})" }
         }
         PatcherLog.info { "${lpparam.packageName}: applied ${bundle.id} in ${time}ms" }
     }
 
-    /** Records a bundle that could not be loaded at all. */
+    /** Records a bundle that could not be loaded or that failed while applying patches. */
     fun reportBundleFailure(bundleName: String, error: Throwable) {
         XposedBridge.log(error)
         failedPatches.add("all patches ($bundleName)")

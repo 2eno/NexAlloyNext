@@ -64,7 +64,7 @@ class MainHook : XposedModule() {
             }
             // Register every bundle's resources before any patch adds them to a context.
             loaded.forEach { (info, _) -> BundleResources.register(info.apkPath) }
-            loaded.forEach { (info, patches) -> session.apply(info, patches) }
+            applyIsolated(loaded, { (info, patches) -> session.apply(info, patches) }, { (info, _), error -> session.reportBundleFailure(info.name, error) })
             session.finish()
         }
     }
@@ -177,3 +177,21 @@ fun readBundleRegistry(
             logger(throwable)
         }
     }.getOrDefault(emptyList())
+
+/**
+ * Applies [apply] to each item, isolating failures so subsequent items still run.
+ *
+ * Each [apply] call is wrapped in [runCatching]; failures are reported via [onFailure] instead of
+ * propagating. This ensures that a failing bundle does not skip the remaining ones or prevent
+ * [PatchSession.finish] from running.
+ */
+fun <T> applyIsolated(
+    items: List<T>,
+    apply: (T) -> Unit,
+    onFailure: (T, Throwable) -> Unit,
+) {
+    for (item in items) {
+        runCatching { apply(item) }
+            .onFailure { onFailure(item, it) }
+    }
+}
