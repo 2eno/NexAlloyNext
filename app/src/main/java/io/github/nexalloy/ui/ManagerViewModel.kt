@@ -24,6 +24,7 @@ import io.github.nexalloy.updates.AppRelease
 import io.github.nexalloy.guard.PlayUpdateGuard
 import io.github.nexalloy.updates.AppSettings
 import io.github.nexalloy.updates.AppUpdateChecker
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -220,21 +221,33 @@ class ManagerViewModel(application: Application) : AndroidViewModel(application)
 
     fun setEnabled(bundle: InstalledBundle, enabled: Boolean) {
         val manager = manager ?: return
-        viewModelScope.launch {
+        changeBundle(bundle) {
             withContext(bundleChanges + NonCancellable) { manager.setEnabled(bundle, enabled) }
             if (enabled) requestMissingScope(bundle.apps.keys)
-            refresh()
         }
     }
 
     fun uninstall(bundle: InstalledBundle) {
         val manager = manager ?: return
-        viewModelScope.launch {
+        changeBundle(bundle) {
             withContext(bundleChanges + NonCancellable) {
                 manager.uninstall(bundle)
                 bundle.sourceId?.let { sourceId ->
                     if (manager.installed.none { it.sourceId == sourceId }) store.update(sourceId) { it.copy(installedVersion = null) }
                 }
+            }
+        }
+    }
+
+    /** Runs [change] and shows its failure, e.g. if the Xposed service died, then the state that is stored. */
+    private fun changeBundle(bundle: InstalledBundle, change: suspend () -> Unit) {
+        viewModelScope.launch {
+            try {
+                change()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message(R.string.bundle_change_failed, bundle.name, e.message ?: e.toString())
             }
             refresh()
         }

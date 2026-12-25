@@ -5,6 +5,7 @@ import io.github.nexalloy.AppTarget
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
+import java.io.IOException
 
 /**
  * A patch bundle installed through the manager.
@@ -107,9 +108,19 @@ object BundleRegistry {
         }
     }
 
+    /** Replaces the installed bundles. Throws an [IOException] and keeps the previous ones if they cannot be stored. */
     fun write(prefs: SharedPreferences, bundles: List<InstalledBundle>) {
         val array = JSONArray()
         bundles.forEach { array.put(it.toJson()) }
-        prefs.edit().putString(KEY, array.toString()).commit()
+        val previous = prefs.getString(KEY, null)
+        var stored = false
+        try {
+            stored = prefs.edit().putString(KEY, array.toString()).commit()
+        } finally {
+            // The remote preferences keep the new value in memory even if storing it failed. Put the previous one
+            // back, or the manager would show bundles that are not stored, and store them with its next change.
+            if (!stored) runCatching { prefs.edit().putString(KEY, previous).commit() }
+        }
+        if (!stored) throw IOException("The list of installed bundles could not be saved.")
     }
 }

@@ -3,6 +3,7 @@ package io.github.nexalloy.core
 import android.content.SharedPreferences
 import io.github.nexalloy.AppTarget
 import org.json.JSONException
+import java.io.IOException
 import java.lang.reflect.Proxy
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -48,6 +49,26 @@ class BundleRegistryTest {
         val read = BundleRegistry.read(p)
         fun InstalledBundle.flat() = copy(targets = emptyMap()) to targets.mapValues { (_, v) -> v.map { it.version to it.experimental } }
         assertEquals(list.map { it.flat() }, read.map { it.flat() })
+    }
+
+    @Test
+    fun failedCommitThrowsAndKeepsThePreviousBundles() {
+        val fake = FakeRemotePreferences()
+        BundleRegistry.write(fake.prefs, listOf(bundle("a")))
+        val stored = fake.stored.toMap()
+        fake.failCommit = true
+
+        assertFailsWith<IOException> { BundleRegistry.write(fake.prefs, listOf(bundle("b"))) }
+
+        assertEquals(stored, fake.stored)
+        assertEquals(listOf("a"), BundleRegistry.read(fake.prefs).map { it.id })
+    }
+
+    @Test
+    fun failedFirstCommitLeavesTheRegistryEmpty() {
+        val fake = FakeRemotePreferences().apply { failCommit = true }
+        assertFailsWith<IOException> { BundleRegistry.write(fake.prefs, listOf(bundle("a"))) }
+        assertEquals(emptyList(), BundleRegistry.read(fake.prefs))
     }
 
     @Test
