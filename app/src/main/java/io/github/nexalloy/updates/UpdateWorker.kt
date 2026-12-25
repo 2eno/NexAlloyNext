@@ -24,9 +24,12 @@ class UpdateWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             runCatching { AppUpdateChecker.latest() }.getOrNull()
                 ?.takeIf { UpdateDecisions.shouldNotifyApp(it, settings.lastNotified(KEY_APP)) }
                 ?.let { release ->
-                    if (UpdateNotifications.appUpdate(context, release)) {
-                        settings.setLastNotified(KEY_APP, release.tag)
-                    }
+                    UpdateNotifications.notifySingleUpdate(
+                        context, UpdateNotifications.NotificationTarget.AppUpdate,
+                        context.getString(R.string.notification_app_update_title, release.tag),
+                        context.getString(R.string.notification_app_update_text),
+                        settings, KEY_APP, release.tag,
+                    )
                 }
         }
 
@@ -42,21 +45,29 @@ class UpdateWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                     Triple(source.name, release.version, key)
                 }
             val updated = candidates.map { "${it.first} ${it.second}" }
-            if (updated.isNotEmpty() && UpdateNotifications.patchUpdates(context, updated)) {
-                candidates.forEach { (_, version, key) ->
-                    settings.setLastNotified(key, version)
-                }
+            if (updated.isNotEmpty()) {
+                UpdateNotifications.notifyUpdate(
+                    context, UpdateNotifications.NotificationTarget.PatchUpdate,
+                    context.getString(R.string.notification_patch_update_title),
+                    updated.joinToString(),
+                    settings,
+                    sources = candidates.map { it.third to it.second },
+                )
             }
         }
 
         val reapplied = runCatching { PlayUpdateGuard(context, settings).reapply() }.getOrNull()
         if (settings.notifyPatchUpdates && reapplied != null && reapplied.updatesAllowed.isNotEmpty()) {
             val apps = reapplied.updatesAllowed.map { (packageName, version) -> "${label(context, packageName)} v$version" }
-            if (UpdateNotifications.compatibleVersions(context, apps)) {
-                for (packageName in reapplied.updatesAllowed.keys) {
-                    settings.setLastNotified("reapplied_$packageName", reapplied.updatesAllowed[packageName] ?: "")
-                }
-            }
+            UpdateNotifications.notifyUpdate(
+                context, UpdateNotifications.NotificationTarget.CompatibleVersions,
+                context.getString(R.string.notification_compatible_title),
+                apps.joinToString(),
+                settings,
+                sources = reapplied.updatesAllowed.map { (packageName, version) ->
+                    "reapplied_$packageName" to version
+                },
+            )
         }
         return Result.success()
     }

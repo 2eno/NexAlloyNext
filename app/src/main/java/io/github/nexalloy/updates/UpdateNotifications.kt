@@ -27,6 +27,34 @@ object UpdateNotifications {
     private const val ID_PATCHES = 2
     private const val ID_COMPATIBLE = 3
 
+    /** Target that determines channel, ID and destination for a notification. */
+    internal sealed interface NotificationTarget {
+        /** NexAlloy itself has a new release. */
+        object AppUpdate : NotificationTarget {
+            override val channel = CHANNEL_APP
+            override val id = ID_APP
+            override val destination = MainActivity.DESTINATION_HOME
+        }
+
+        /** One or more patch sources have updates. */
+        object PatchUpdate : NotificationTarget {
+            override val channel = CHANNEL_PATCHES
+            override val id = ID_PATCHES
+            override val destination = MainActivity.DESTINATION_PATCHES
+        }
+
+        /** Patch sources now support apps with locked Play updates. */
+        object CompatibleVersions : NotificationTarget {
+            override val channel = CHANNEL_PATCHES
+            override val id = ID_COMPATIBLE
+            override val destination = MainActivity.DESTINATION_HOME
+        }
+
+        val channel: String
+        val id: Int
+        val destination: String
+    }
+
     fun createChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = context.getSystemService(NotificationManager::class.java)
@@ -39,7 +67,6 @@ object UpdateNotifications {
     }
 
     // Test hook: set a different poster for unit tests.
-    @JvmStatic
     internal fun _setPosterForTesting(poster: NotificationPoster) {
         _poster = poster
     }
@@ -57,57 +84,77 @@ object UpdateNotifications {
         destination: String,
     ): Boolean = _poster.post(context, channel, id, title, text, destination)
 
-    /** Internal overload that accepts pre-built strings; used by tests to avoid Context.getString() mocking. */
-    internal fun appUpdate(
+    /** Post a notification and conditionally persist lastNotified for a single source on success.
+     *
+     *  Used by [UpdateWorker] and its tests to exercise the "post, then persist"
+     *  logic in one place.
+     */
+    internal fun notifySingleUpdate(
         context: Context,
-        release: AppRelease,
+        target: NotificationTarget,
         title: String,
         text: String,
-    ): Boolean = postNotification(
-        context, CHANNEL_APP, ID_APP,
-        title, text,
-        MainActivity.DESTINATION_HOME,
-    )
+        settings: AppSettings,
+        sourceKey: String,
+        sourceVersion: String,
+        notifier: (Context, NotificationTarget) -> Boolean = { c, t ->
+            postNotification(c, t.channel, t.id, title, text, t.destination)
+        },
+    ): Boolean {
+        val posted = notifier(context, target)
+        if (posted) {
+            settings.setLastNotified(sourceKey, sourceVersion)
+        }
+        return posted
+    }
+
+    /** Post a notification and conditionally persist lastNotified for multiple sources on success. */
+    internal fun notifyUpdate(
+        context: Context,
+        target: NotificationTarget,
+        title: String,
+        text: String,
+        settings: AppSettings,
+        sources: List<Pair<String, String?>> = emptyList(),
+        notifier: (Context, NotificationTarget) -> Boolean = { c, t ->
+            postNotification(c, t.channel, t.id, title, text, t.destination)
+        },
+    ): Boolean {
+        val posted = notifier(context, target)
+        if (posted) {
+            for ((key, version) in sources) {
+                settings.setLastNotified(key, version ?: "")
+            }
+        }
+        return posted
+    }
 
     /** Post an app-update notification using resource strings. */
     fun appUpdate(context: Context, release: AppRelease): Boolean =
-        appUpdate(context, release,
+        postNotification(
+            context, CHANNEL_APP, ID_APP,
             context.getString(R.string.notification_app_update_title, release.tag),
-            context.getString(R.string.notification_app_update_text))
-
-    /** Internal overload that accepts pre-built strings; used by tests to avoid Context.getString() mocking. */
-    internal fun patchUpdates(
-        context: Context,
-        title: String,
-        text: String,
-    ): Boolean = postNotification(
-        context, CHANNEL_PATCHES, ID_PATCHES,
-        title, text,
-        MainActivity.DESTINATION_PATCHES,
-    )
+            context.getString(R.string.notification_app_update_text),
+            MainActivity.DESTINATION_HOME,
+        )
 
     /** Post a patch-update notification for the given sources. */
     fun patchUpdates(context: Context, sources: List<String>): Boolean =
-        patchUpdates(context,
+        postNotification(
+            context, CHANNEL_PATCHES, ID_PATCHES,
             context.getString(R.string.notification_patch_update_title),
-            sources.joinToString())
-
-    /** Internal overload that accepts pre-built strings; used by tests to avoid Context.getString() mocking. */
-    internal fun compatibleVersions(
-        context: Context,
-        title: String,
-        text: String,
-    ): Boolean = postNotification(
-        context, CHANNEL_PATCHES, ID_COMPATIBLE,
-        title, text,
-        MainActivity.DESTINATION_HOME,
-    )
+            sources.joinToString(),
+            MainActivity.DESTINATION_PATCHES,
+        )
 
     /** Apps whose Play updates are locked and whose patches now support a newer version. */
     fun compatibleVersions(context: Context, apps: List<String>): Boolean =
-        compatibleVersions(context,
+        postNotification(
+            context, CHANNEL_PATCHES, ID_COMPATIBLE,
             context.getString(R.string.notification_compatible_title),
-            apps.joinToString())
+            apps.joinToString(),
+            MainActivity.DESTINATION_HOME,
+        )
 }
 
 /** Default poster that uses Android's NotificationManagerCompat. */
