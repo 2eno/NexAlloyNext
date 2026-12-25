@@ -81,7 +81,7 @@ fun PatchesContent(
     onImport: (Uri) -> Unit,
     onInstall: (PatchSource) -> Unit,
     onRemoveSource: (PatchSource) -> Unit,
-    onAddSource: (String, String, Boolean) -> Unit,
+    onAddSource: (String, String, Boolean) -> Boolean,
     onSetEnabled: (InstalledBundle, Boolean) -> Unit,
     onUninstall: (InstalledBundle) -> Unit,
 ) {
@@ -179,8 +179,7 @@ fun PatchesContent(
     }
 
     if (addSource) AddSourceDialog(onDismiss = { addSource = false }) { name, url, prerelease ->
-        addSource = false
-        onAddSource(name, url, prerelease)
+        onAddSource(name, url, prerelease).also { added -> if (added) addSource = false }
     }
     changelog?.let { (title, notes) ->
         AlertDialog(
@@ -310,10 +309,12 @@ private fun BundleCard(bundle: InstalledBundle, onEnabled: (Boolean) -> Unit, on
     }
 }
 
+/** [onAdd] returns false if the URL was rejected, which is shown on the URL field. */
 @Composable
-private fun AddSourceDialog(onDismiss: () -> Unit, onAdd: (String, String, Boolean) -> Unit) {
+private fun AddSourceDialog(onDismiss: () -> Unit, onAdd: (String, String, Boolean) -> Boolean) {
     var name by remember { mutableStateOf("") }
     var url by remember { mutableStateOf("") }
+    var urlRejected by remember { mutableStateOf(false) }
     var prerelease by remember { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -321,7 +322,16 @@ private fun AddSourceDialog(onDismiss: () -> Unit, onAdd: (String, String, Boole
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(stringResource(R.string.add_source_warning), style = MaterialTheme.typography.bodyMedium)
-                OutlinedTextField(url, { url = it }, label = { Text(stringResource(R.string.source_url_hint)) }, singleLine = true)
+                OutlinedTextField(
+                    url,
+                    { url = it; urlRejected = false },
+                    label = { Text(stringResource(R.string.source_url_hint)) },
+                    supportingText = if (urlRejected) {
+                        { Text(stringResource(R.string.source_https_required)) }
+                    } else null,
+                    isError = urlRejected,
+                    singleLine = true,
+                )
                 OutlinedTextField(name, { name = it }, label = { Text(stringResource(R.string.source_name_hint)) }, singleLine = true)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(prerelease, { prerelease = it })
@@ -330,7 +340,7 @@ private fun AddSourceDialog(onDismiss: () -> Unit, onAdd: (String, String, Boole
             }
         },
         confirmButton = {
-            TextButton(onClick = { onAdd(name, url, prerelease) }, enabled = url.isNotBlank()) {
+            TextButton(onClick = { urlRejected = !onAdd(name, url, prerelease) }, enabled = url.isNotBlank()) {
                 Text(stringResource(R.string.action_add))
             }
         },
