@@ -5,15 +5,15 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
- * Tests that UpdateWorker only persists lastNotified when the notification was actually posted.
+ * Tests [UpdateNotifications.notifyUpdate], the "post, then persist" helper [UpdateWorker] uses for all its
+ * notifications, with a fake [NotificationPoster]: versions are recorded as notified only if posting succeeded.
  *
- * Tests call [UpdateNotifications.notifyUpdate] with a fake poster, then verify that
- * lastNotified is only set when the poster returns true. This exercises the real
- * "post, then persist" logic — reverting UpdateWorker.kt to the old unconditional
- * behaviour would make these tests fail.
+ * [UpdateWorker] itself and the checks in [AndroidNotificationPoster] are not run here.
  */
 class UpdateWorkerTest {
 
@@ -106,12 +106,12 @@ class UpdateWorkerTest {
     fun app_update_failed_does_not_persist_last_notified() {
         poster.succeed = false
 
-        val posted = UpdateNotifications.notifySingleUpdate(
+        val posted = UpdateNotifications.notifyUpdate(
             fakeContext,
             UpdateNotifications.NotificationTarget.AppUpdate,
             "NexAlloyNext v3.2.0 is available", "Tap to update the app.",
             settings,
-            "app", "v3.2.0",
+            sources = listOf("app" to "v3.2.0"),
         )
         assertEquals(false, posted)
         assertNull(settings.lastNotified("app"))
@@ -126,44 +126,36 @@ class UpdateWorkerTest {
     fun app_update_success_persists_last_notified() {
         poster.succeed = true
 
-        val posted = UpdateNotifications.notifySingleUpdate(
+        val posted = UpdateNotifications.notifyUpdate(
             fakeContext,
             UpdateNotifications.NotificationTarget.AppUpdate,
             "NexAlloyNext v3.2.0 is available", "Tap to update the app.",
             settings,
-            "app", "v3.2.0",
+            sources = listOf("app" to "v3.2.0"),
         )
         assertEquals(true, posted)
         assertEquals("v3.2.0", settings.lastNotified("app"))
     }
 
     @Test
-    fun app_update_retries_after_failure() {
-        assertNull(settings.lastNotified("app"))
+    fun app_update_is_due_until_posted() {
+        val release = AppRelease("v999.0.0", AppVersion(999, 0, 0), "", "https://x", null)
+        fun due() = UpdateDecisions.shouldNotifyApp(release, settings.lastNotified("app"))
+        fun run() = UpdateNotifications.notifyUpdate(
+            fakeContext,
+            UpdateNotifications.NotificationTarget.AppUpdate,
+            "Title", "Text",
+            settings,
+            sources = listOf("app" to release.tag),
+        )
 
-        // First run: fails
         poster.succeed = false
-        val posted1 = UpdateNotifications.notifySingleUpdate(
-            fakeContext,
-            UpdateNotifications.NotificationTarget.AppUpdate,
-            "NexAlloyNext v3.2.0 is available", "Tap to update the app.",
-            settings,
-            "app", "v3.2.0",
-        )
-        assertEquals(false, posted1)
-        assertNull(settings.lastNotified("app"))
+        run()
+        assertTrue(due())
 
-        // Next run: should try again (version was never marked as notified)
         poster.succeed = true
-        val posted2 = UpdateNotifications.notifySingleUpdate(
-            fakeContext,
-            UpdateNotifications.NotificationTarget.AppUpdate,
-            "NexAlloyNext v3.2.0 is available", "Tap to update the app.",
-            settings,
-            "app", "v3.2.0",
-        )
-        assertEquals(true, posted2)
-        assertEquals("v3.2.0", settings.lastNotified("app"))
+        run()
+        assertFalse(due())
     }
 
     // -- source update tests (single source) --
@@ -201,6 +193,26 @@ class UpdateWorkerTest {
         )
         assertEquals(true, posted)
         assertEquals("3.0.0", settings.lastNotified("source_github"))
+    }
+
+    @Test
+    fun source_update_is_due_until_posted() {
+        fun due() = UpdateDecisions.shouldNotifySource("2.0.0", "3.0.0", settings.lastNotified("source_github"))
+        fun run() = UpdateNotifications.notifyUpdate(
+            fakeContext,
+            UpdateNotifications.NotificationTarget.PatchUpdate,
+            "Title", "Text",
+            settings,
+            sources = listOf("source_github" to "3.0.0"),
+        )
+
+        poster.succeed = false
+        run()
+        assertTrue(due())
+
+        poster.succeed = true
+        run()
+        assertFalse(due())
     }
 
     // -- source update tests (multiple sources in one notification) --
@@ -247,91 +259,24 @@ class UpdateWorkerTest {
         assertEquals("5.0.0", settings.lastNotified("source_f_droid"))
     }
 
-    // -- compatible versions tests --
+    // -- compatible versions test --
 
     @Test
-    fun compatible_versions_failed_does_not_persist_last_notified() {
-        poster.succeed = false
+    fun compatible_versions_persists_nothing() {
+        poster.succeed = true
 
         val posted = UpdateNotifications.notifyUpdate(
             fakeContext,
             UpdateNotifications.NotificationTarget.CompatibleVersions,
             "Compatible versions", "com.example.app v1.0",
             settings,
-            sources = listOf("reapplied_com.example.app" to "1.0"),
         )
-        assertEquals(false, posted)
-        assertNull(settings.lastNotified("reapplied_com.example.app"))
+        assertEquals(true, posted)
+        assertTrue(fakePrefs.values.isEmpty())
 
         assertEquals(1, poster.calls.size)
         assertEquals("patch_updates", poster.calls[0].channel)
         assertEquals(3, poster.calls[0].id)
-        assertEquals("home", poster.calls[0].destination)
-    }
-
-    @Test
-    fun compatible_versions_success_persists_last_notified() {
-        poster.succeed = true
-
-        val posted = UpdateNotifications.notifyUpdate(
-            fakeContext,
-            UpdateNotifications.NotificationTarget.CompatibleVersions,
-            "Compatible versions", "com.example.app v1.0 · com.another.app v2.0",
-            settings,
-            sources = listOf(
-                "reapplied_com.example.app" to "1.0",
-                "reapplied_com.another.app" to "2.0",
-            ),
-        )
-        assertEquals(true, posted)
-        assertEquals("1.0", settings.lastNotified("reapplied_com.example.app"))
-        assertEquals("2.0", settings.lastNotified("reapplied_com.another.app"))
-    }
-
-    // -- destination per notification type --
-
-    @Test
-    fun destination_home_for_app_update() {
-        poster.succeed = true
-
-        UpdateNotifications.notifySingleUpdate(
-            fakeContext,
-            UpdateNotifications.NotificationTarget.AppUpdate,
-            "Title", "Text",
-            settings,
-            "app", "v3.2.0",
-        )
-
-        assertEquals("home", poster.calls[0].destination)
-    }
-
-    @Test
-    fun destination_patches_for_source_update() {
-        poster.succeed = true
-
-        UpdateNotifications.notifyUpdate(
-            fakeContext,
-            UpdateNotifications.NotificationTarget.PatchUpdate,
-            "Title", "Text",
-            settings,
-            sources = listOf("source_github" to "3.0.0"),
-        )
-
-        assertEquals("patches", poster.calls[0].destination)
-    }
-
-    @Test
-    fun destination_home_for_compatible_versions() {
-        poster.succeed = true
-
-        UpdateNotifications.notifyUpdate(
-            fakeContext,
-            UpdateNotifications.NotificationTarget.CompatibleVersions,
-            "Title", "Text",
-            settings,
-            sources = listOf("reapplied_com.example" to "1.0"),
-        )
-
         assertEquals("home", poster.calls[0].destination)
     }
 }

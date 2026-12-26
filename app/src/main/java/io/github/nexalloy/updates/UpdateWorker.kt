@@ -25,11 +25,12 @@ class UpdateWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             runCatching { AppUpdateChecker.latest() }.getOrNull()
                 ?.takeIf { UpdateDecisions.shouldNotifyApp(it, settings.lastNotified(KEY_APP)) }
                 ?.let { release ->
-                    UpdateNotifications.notifySingleUpdate(
+                    UpdateNotifications.notifyUpdate(
                         context, UpdateNotifications.NotificationTarget.AppUpdate,
                         context.getString(R.string.notification_app_update_title, release.tag),
                         context.getString(R.string.notification_app_update_text),
-                        settings, KEY_APP, release.tag,
+                        settings,
+                        sources = listOf(KEY_APP to release.tag),
                     )
                 }
         }
@@ -60,14 +61,12 @@ class UpdateWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         val reapplied = runCatching { PlayUpdateGuard(context, settings).reapply() }.getOrNull()
         if (settings.notifyPatchUpdates && reapplied != null && reapplied.updatesAllowed.isNotEmpty()) {
             val apps = reapplied.updatesAllowed.map { (packageName, version) -> "${label(context, packageName)} v$version" }
+            // Not retried if posting fails: the lock is already released, so the next run does not report these apps again.
             UpdateNotifications.notifyUpdate(
                 context, UpdateNotifications.NotificationTarget.CompatibleVersions,
                 context.getString(R.string.notification_compatible_title),
                 apps.joinToString(),
                 settings,
-                sources = reapplied.updatesAllowed.map { (packageName, version) ->
-                    "reapplied_$packageName" to version
-                },
             )
         }
         return Result.success()

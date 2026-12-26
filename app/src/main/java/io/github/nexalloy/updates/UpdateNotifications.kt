@@ -74,87 +74,24 @@ object UpdateNotifications {
     @Volatile
     private var _poster: NotificationPoster = AndroidNotificationPoster
 
-    /** Post a notification, returning true only if it was actually delivered. */
-    internal fun postNotification(
-        context: Context,
-        channel: String,
-        id: Int,
-        title: String,
-        text: String,
-        destination: String,
-    ): Boolean = _poster.post(context, channel, id, title, text, destination)
-
-    /** Post a notification and conditionally persist lastNotified for a single source on success.
+    /**
+     * Posts a notification and, only if it was actually posted, records the [sources] (update key to version) as
+     * notified, so a failed one is tried again on the next run.
      *
-     *  Used by [UpdateWorker] and its tests to exercise the "post, then persist"
-     *  logic in one place.
+     * @return Whether the notification was posted.
      */
-    internal fun notifySingleUpdate(
-        context: Context,
-        target: NotificationTarget,
-        title: String,
-        text: String,
-        settings: AppSettings,
-        sourceKey: String,
-        sourceVersion: String,
-        notifier: (Context, NotificationTarget) -> Boolean = { c, t ->
-            postNotification(c, t.channel, t.id, title, text, t.destination)
-        },
-    ): Boolean {
-        val posted = notifier(context, target)
-        if (posted) {
-            settings.setLastNotified(sourceKey, sourceVersion)
-        }
-        return posted
-    }
-
-    /** Post a notification and conditionally persist lastNotified for multiple sources on success. */
     internal fun notifyUpdate(
         context: Context,
         target: NotificationTarget,
         title: String,
         text: String,
         settings: AppSettings,
-        sources: List<Pair<String, String?>> = emptyList(),
-        notifier: (Context, NotificationTarget) -> Boolean = { c, t ->
-            postNotification(c, t.channel, t.id, title, text, t.destination)
-        },
+        sources: List<Pair<String, String>> = emptyList(),
     ): Boolean {
-        val posted = notifier(context, target)
-        if (posted) {
-            for ((key, version) in sources) {
-                settings.setLastNotified(key, version ?: "")
-            }
-        }
+        val posted = _poster.post(context, target.channel, target.id, title, text, target.destination)
+        if (posted) sources.forEach { (key, version) -> settings.setLastNotified(key, version) }
         return posted
     }
-
-    /** Post an app-update notification using resource strings. */
-    fun appUpdate(context: Context, release: AppRelease): Boolean =
-        postNotification(
-            context, CHANNEL_APP, ID_APP,
-            context.getString(R.string.notification_app_update_title, release.tag),
-            context.getString(R.string.notification_app_update_text),
-            MainActivity.DESTINATION_HOME,
-        )
-
-    /** Post a patch-update notification for the given sources. */
-    fun patchUpdates(context: Context, sources: List<String>): Boolean =
-        postNotification(
-            context, CHANNEL_PATCHES, ID_PATCHES,
-            context.getString(R.string.notification_patch_update_title),
-            sources.joinToString(),
-            MainActivity.DESTINATION_PATCHES,
-        )
-
-    /** Apps whose Play updates are locked and whose patches now support a newer version. */
-    fun compatibleVersions(context: Context, apps: List<String>): Boolean =
-        postNotification(
-            context, CHANNEL_PATCHES, ID_COMPATIBLE,
-            context.getString(R.string.notification_compatible_title),
-            apps.joinToString(),
-            MainActivity.DESTINATION_HOME,
-        )
 }
 
 /** Default poster that uses Android's NotificationManagerCompat. */
