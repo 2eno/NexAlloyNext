@@ -8,6 +8,7 @@ import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import io.github.nexalloy.core.R
 import io.github.nexalloy.guard.PlayUpdateGuard
 import io.github.nexalloy.manager.SourceClient
 import io.github.nexalloy.manager.SourceStore
@@ -24,30 +25,49 @@ class UpdateWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             runCatching { AppUpdateChecker.latest() }.getOrNull()
                 ?.takeIf { UpdateDecisions.shouldNotifyApp(it, settings.lastNotified(KEY_APP)) }
                 ?.let { release ->
-                    UpdateNotifications.appUpdate(context, release)
-                    settings.setLastNotified(KEY_APP, release.tag)
+                    UpdateNotifications.notifyUpdate(
+                        context, UpdateNotifications.NotificationTarget.AppUpdate,
+                        context.getString(R.string.notification_app_update_title, release.tag),
+                        context.getString(R.string.notification_app_update_text),
+                        settings,
+                        sources = listOf(KEY_APP to release.tag),
+                    )
                 }
         }
 
         if (settings.notifyPatchUpdates) {
-            val updated = SourceStore(context).all()
+            val candidates = SourceStore(context).all()
                 .filter { it.installedVersion != null }
                 .mapNotNull { source ->
-                    val release = runCatching { SourceClient.latestRelease(source) }.getOrNull() ?: return@mapNotNull null
                     val key = "source_${source.id}"
+                    val release = runCatching { SourceClient.latestRelease(source) }.getOrNull() ?: return@mapNotNull null
                     if (!UpdateDecisions.shouldNotifySource(source.installedVersion, release.version, settings.lastNotified(key))) {
                         return@mapNotNull null
                     }
-                    settings.setLastNotified(key, release.version)
-                    "${source.name} ${release.version}"
+                    Triple(source.name, release.version, key)
                 }
-            if (updated.isNotEmpty()) UpdateNotifications.patchUpdates(context, updated)
+            val updated = candidates.map { "${it.first} ${it.second}" }
+            if (updated.isNotEmpty()) {
+                UpdateNotifications.notifyUpdate(
+                    context, UpdateNotifications.NotificationTarget.PatchUpdate,
+                    context.getString(R.string.notification_patch_update_title),
+                    updated.joinToString(),
+                    settings,
+                    sources = candidates.map { it.third to it.second },
+                )
+            }
         }
 
         val reapplied = runCatching { PlayUpdateGuard(context, settings).reapply() }.getOrNull()
         if (settings.notifyPatchUpdates && reapplied != null && reapplied.updatesAllowed.isNotEmpty()) {
             val apps = reapplied.updatesAllowed.map { (packageName, version) -> "${label(context, packageName)} v$version" }
-            UpdateNotifications.compatibleVersions(context, apps)
+            // Not retried if posting fails: the lock is already released, so the next run does not report these apps again.
+            UpdateNotifications.notifyUpdate(
+                context, UpdateNotifications.NotificationTarget.CompatibleVersions,
+                context.getString(R.string.notification_compatible_title),
+                apps.joinToString(),
+                settings,
+            )
         }
         return Result.success()
     }
