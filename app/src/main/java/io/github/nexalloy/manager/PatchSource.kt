@@ -146,11 +146,10 @@ object SourceClient {
      * Parse a GitHub releases API JSON response and extract the latest release containing
      * `.nxb` patch bundles.
      *
-     * Skips drafts, filters for releases that have at least one `.nxb` asset, applies the
-     * prerelease fallback logic, and returns a [SourceRelease] with the bundle details.
-     * [fetch] loads the `.sha256` companion assets.
-     * Malformed asset entries (missing name, missing download URL, or non-object elements)
-     * are silently skipped — matching the policy in [hasNxbAsset].
+     * Skips drafts and applies the prerelease fallback logic. Malformed entries are skipped too:
+     * releases that are not an object or lack a `tag_name`, and assets that are not an object or
+     * lack a `name` or `browser_download_url`. A release without any usable bundle is ignored.
+     * [fetch] loads the `.sha256` companion assets of the selected release.
      *
      * @throws SourceException if the JSON is invalid or no valid release is found.
      */
@@ -167,54 +166,38 @@ object SourceClient {
             throw SourceException("Failed to parse releases JSON for $repository: ${e.message}")
         }
 
-        val candidates = (0 until releases.length()).map { releases.getJSONObject(it) }
-            .filter { !it.optBoolean("draft") }
-            .filter { hasNxbAsset(it) }
+        val candidates = (0 until releases.length()).mapNotNull { releases.optJSONObject(it) }
+            .filter { !it.optBoolean("draft") && it.stringOrNull("tag_name") != null && assetsOf(it).any(::isUsableBundle) }
 
         // Without a stable release, fall back to pre-releases, e.g. for projects still in alpha.
-        val allowPrerelease = prerelease || candidates.none { !it.optBoolean("prerelease") }
-        for (release in candidates) {
-            if (release.optBoolean("prerelease") && !allowPrerelease) continue
-            val bundles = parseNxbBundles(release, fetch)
-            if (bundles.isEmpty()) continue
-            return SourceRelease(
-                version = release.getString("tag_name"),
-                changelog = release.optString("body"),
-                pageUrl = release.optString("html_url"),
-                bundles = bundles,
-            )
-        }
-        throw SourceException("No release of $repository contains a $BUNDLE_EXTENSION patch bundle")
+        val allowPrerelease = prerelease || candidates.all { it.optBoolean("prerelease") }
+        val release = candidates.firstOrNull { allowPrerelease || !it.optBoolean("prerelease") }
+            ?: throw SourceException("No release of $repository contains a $BUNDLE_EXTENSION patch bundle")
+        return SourceRelease(
+            version = release.getString("tag_name"),
+            changelog = release.optString("body"),
+            pageUrl = release.optString("html_url"),
+            bundles = parseNxbBundles(release, fetch),
+        )
     }
 
-    /** Returns true if the release has at least one asset whose name ends with [BUNDLE_EXTENSION]. */
-    private fun hasNxbAsset(release: JSONObject): Boolean {
-        val assets = release.optJSONArray("assets") ?: return false
-        var found = false
-        for (i in 0 until assets.length()) {
-            try {
-                val name = assets.getJSONObject(i).getString("name")
-                if (name.endsWith(BUNDLE_EXTENSION)) {
-                    found = true
-                    break
-                }
-            } catch (e: Exception) {
-                // malformed asset — skip
-            }
-        }
-        return found
-    }
-
-    /** Parses the `.nxb` assets of a release JSON object into bundles with their stated checksums. */
-    private fun parseNxbBundles(release: JSONObject, fetch: (String) -> String): List<SourceBundle> {
+    /** The asset objects of a release; other array elements are skipped. */
+    private fun assetsOf(release: JSONObject): List<JSONObject> {
         val assets = release.optJSONArray("assets") ?: return emptyList()
-        val all = (0 until assets.length()).mapNotNull { assets.optJSONObject(it) }
-        return all.mapNotNull { asset ->
-            // Skip any asset entry that cannot be processed — same policy as hasNxbAsset
-            val name = runCatching { asset.getString("name") }.getOrNull()
-                ?.takeIf { it.endsWith(BUNDLE_EXTENSION) } ?: return@mapNotNull null
-            val url = runCatching { asset.getString("browser_download_url") }.getOrNull()
-                ?: return@mapNotNull null
+        return (0 until assets.length()).mapNotNull { assets.optJSONObject(it) }
+    }
+
+    /** True if [asset] is a [BUNDLE_EXTENSION] file with a download URL. */
+    private fun isUsableBundle(asset: JSONObject): Boolean =
+        asset.stringOrNull("name")?.endsWith(BUNDLE_EXTENSION) == true &&
+            asset.stringOrNull("browser_download_url") != null
+
+    /** Parses the usable `.nxb` assets of a release into bundles with their stated checksums. */
+    private fun parseNxbBundles(release: JSONObject, fetch: (String) -> String): List<SourceBundle> {
+        val all = assetsOf(release)
+        return all.filter { isUsableBundle(it) }.map { asset ->
+            val name = asset.getString("name")
+            val url = asset.getString("browser_download_url")
             val sidecar = all.find { it.optString("name") == "$name.sha256" }
             val digest = asset.optString("digest").takeIf { it.startsWith("sha256:") }?.removePrefix("sha256:")
             val digestHash = parseSha256(digest)
@@ -232,6 +215,10 @@ object SourceClient {
             }
         }
     }
+
+    /** Unlike [JSONObject.optString], which returns "null" for a JSON null on Android. */
+    private fun JSONObject.stringOrNull(key: String): String? =
+        (opt(key) as? String)?.takeIf { it.isNotEmpty() }
 
     private fun jsonRelease(url: String): SourceRelease = parseJsonRelease(get(url), url)
 

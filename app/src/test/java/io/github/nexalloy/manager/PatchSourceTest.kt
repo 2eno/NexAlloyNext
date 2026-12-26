@@ -409,6 +409,42 @@ class PatchSourceTest {
         assertEquals("bundle.nxb", release.bundles[0].fileName)
     }
 
+    @Test
+    fun parseGitHubReleases_stableWithoutUsableBundle_fallsBackToPrerelease() {
+        for (url in listOf("", """, "browser_download_url": null""", """, "browser_download_url": """"")) {
+            val json = """
+                [
+                  { "tag_name": "v1.0.0", "assets": [ { "name": "broken.nxb"$url } ] },
+                  { "tag_name": "v2.0.0-beta", "prerelease": true, "assets": [
+                    { "name": "beta.nxb", "browser_download_url": "https://example.com/beta.nxb" }
+                  ] }
+                ]
+            """.trimIndent()
+            val release = SourceClient.parseGitHubReleases(json, "owner/repo", false)
+            assertEquals("v2.0.0-beta", release.version)
+        }
+    }
+
+    @Test
+    fun parseGitHubReleases_malformedReleaseEntries_skipped() {
+        val asset = """{ "name": "bundle.nxb", "browser_download_url": "https://example.com/bundle.nxb" }"""
+        val malformed = listOf(
+            "\"not-an-object\"",
+            "null",
+            """{ "assets": [ $asset ] }""",
+            """{ "tag_name": null, "assets": [ $asset ] }""",
+            """{ "tag_name": "v2.0.0", "assets": "not-an-array" }""",
+        )
+        for (entry in malformed) {
+            val valid = """{ "tag_name": "v1.0.0", "assets": [ $asset ] }"""
+            val release = SourceClient.parseGitHubReleases("[ $entry, $valid ]", "owner/repo", false)
+            assertEquals("v1.0.0", release.version, entry)
+            assertFailsWith<SourceException>(entry) {
+                SourceClient.parseGitHubReleases("[ $entry ]", "owner/repo", false)
+            }
+        }
+    }
+
     // ── parseJsonRelease tests ─────────────────────────────────────────────
 
     @Test
