@@ -1,5 +1,6 @@
 package io.github.nexalloy
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.loader.ResourcesLoader
 import android.content.res.loader.ResourcesProvider
@@ -160,6 +161,8 @@ class ScopedHook : XC_MethodHook() {
  * NexAlloy registers every loaded bundle APK here before running patches, so patches can make
  * their bundle's layouts, drawables and strings available to the host app with [addModuleAssets].
  */
+// Lint cannot see the API check through the lazy lambda; callers guard with SDK_INT >= R.
+@SuppressLint("NewApi")
 object BundleResources {
     private val apkPaths = mutableListOf<String>()
 

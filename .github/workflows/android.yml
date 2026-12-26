@@ -10,8 +10,11 @@ jobs:
   build:
 
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
-      contents: write
+      contents: read
+    outputs:
+      signed: ${{ steps.release.outcome == 'success' }}
 
     steps:
     - uses: actions/checkout@v6
@@ -29,25 +32,40 @@ jobs:
     - name: Write key
       if: github.event_name != 'pull_request'
       run: |
-        if [ -z "${{ secrets.KEYSTORE }}" ]; then
+        if [ -z "$KEYSTORE" ]; then
           echo "::warning::Signing secrets are missing, the release APK is not built. Add KEYSTORE (base64), KEYSTORE_PASSWORD, KEYSTORE_ALIAS and KEYSTORE_ALIAS_PASSWORD in Settings > Secrets and variables > Actions."
           exit 0
         fi
-        echo KEYSTORE_PASSWORD=${{ secrets.KEYSTORE_PASSWORD }} > signing.properties
-        echo KEYSTORE_ALIAS=${{ secrets.KEYSTORE_ALIAS }} >> signing.properties
-        echo KEYSTORE_ALIAS_PASSWORD='${{ secrets.KEYSTORE_ALIAS_PASSWORD }}' >> signing.properties
-        echo KEYSTORE_FILE=../key.jks >> signing.properties
-        echo ${{ secrets.KEYSTORE }} | base64 --decode > key.jks
+        {
+          printf 'KEYSTORE_PASSWORD=%s\n' "$KEYSTORE_PASSWORD"
+          printf 'KEYSTORE_ALIAS=%s\n' "$KEYSTORE_ALIAS"
+          printf 'KEYSTORE_ALIAS_PASSWORD=%s\n' "$KEYSTORE_ALIAS_PASSWORD"
+          printf 'KEYSTORE_FILE=../key.jks\n'
+        } > signing.properties
+        printf '%s' "$KEYSTORE" | base64 --decode > key.jks
+      env:
+        KEYSTORE: ${{ secrets.KEYSTORE }}
+        KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        KEYSTORE_ALIAS: ${{ secrets.KEYSTORE_ALIAS }}
+        KEYSTORE_ALIAS_PASSWORD: ${{ secrets.KEYSTORE_ALIAS_PASSWORD }}
 
     - name: Unit tests
       run: ./gradlew testDebugUnitTest
+
+    - name: Lint
+      run: ./gradlew lintDebug
 
     - name: Build module
       run: ./gradlew :app:assembleDebug
 
     - name: Build release module
+      id: release
       if: hashFiles('signing.properties') != ''
       run: ./gradlew :app:assembleRelease
+
+    - name: Delete signing material
+      if: always()
+      run: rm -f key.jks signing.properties
 
     - name: Upload module
       uses: actions/upload-artifact@v7
@@ -55,12 +73,37 @@ jobs:
         name: nexalloy-ci-debug-apk
         path: app/build/outputs/apk/debug
 
+    - name: Upload release module
+      if: github.event_name == 'push' && steps.release.outcome == 'success'
+      uses: actions/upload-artifact@v7
+      with:
+        name: nexalloy-ci-release-apk
+        path: app/build/outputs/apk/release/app-release.apk
+
+  # Separate job, so that only the push to main gets a token with write access.
+  nightly:
+
+    needs: build
+    if: github.event_name == 'push' && needs.build.outputs.signed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+    - uses: actions/checkout@v6
+
+    - name: Download release module
+      uses: actions/download-artifact@v8
+      with:
+        name: nexalloy-ci-release-apk
+        path: release
+
     - name: Create AutoBuild Release
-      if: github.event_name == 'push' && hashFiles('signing.properties') != ''
       run: |
         GIT_DESCRIBE=$(git rev-parse --short HEAD)
         mkdir autobuild
-        cp app/build/outputs/apk/release/app-release.apk autobuild/NexAlloyNext-${GIT_DESCRIBE}.apk
+        cp release/app-release.apk autobuild/NexAlloyNext-${GIT_DESCRIBE}.apk
         gh release delete autobuild --cleanup-tag --yes || true
         gh release create autobuild autobuild/* \
           --prerelease \
