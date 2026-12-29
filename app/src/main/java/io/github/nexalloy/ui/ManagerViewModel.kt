@@ -36,6 +36,34 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/** A message reporting the outcome of a manual update check. */
+sealed interface CheckMessage {
+    data class AppFailed(val error: String?) : CheckMessage
+    data class SourcesFailed(val names: List<String>) : CheckMessage
+    data object UpToDate : CheckMessage
+}
+
+/**
+ * The messages to show after a manual update check; [sources] holds each source's name and result.
+ * Empty if every check succeeded and there are updates, which the UI shows by itself.
+ */
+fun checkMessages(
+    app: Result<*>,
+    sources: List<Pair<String, Result<*>>>,
+    hasUpdates: Boolean,
+): List<CheckMessage> {
+    val failed = sources.filter { it.second.isFailure }.map { it.first }
+    val failures = listOfNotNull(
+        app.exceptionOrNull()?.let { CheckMessage.AppFailed(it.message) },
+        failed.takeIf { it.isNotEmpty() }?.let { CheckMessage.SourcesFailed(it) },
+    )
+    return when {
+        failures.isNotEmpty() -> failures
+        hasUpdates -> emptyList()
+        else -> listOf(CheckMessage.UpToDate)
+    }
+}
+
 data class ManagerState(
     /** The Xposed service, null while the module is not active. */
     val service: XposedService? = null,
@@ -154,9 +182,17 @@ class ManagerViewModel(application: Application) : AndroidViewModel(application)
             }
             if (userInitiated) {
                 val state = _state.value
-                when {
-                    appUpdate.isFailure -> message(R.string.update_check_failed, appUpdate.exceptionOrNull()?.message)
-                    state.appUpdate == null && state.sourcesWithUpdates.isEmpty() -> message(R.string.up_to_date)
+                checkMessages(
+                    appUpdate,
+                    state.sources.mapNotNull { source -> releases[source.id]?.let { source.name to it } },
+                    hasUpdates = state.appUpdate != null || state.sourcesWithUpdates.isNotEmpty(),
+                ).forEach {
+                    when (it) {
+                        is CheckMessage.AppFailed -> message(R.string.update_check_failed, it.error)
+                        is CheckMessage.SourcesFailed ->
+                            message(R.string.source_check_failed, it.names.joinToString())
+                        CheckMessage.UpToDate -> message(R.string.up_to_date)
+                    }
                 }
             }
         }
