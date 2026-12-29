@@ -90,6 +90,9 @@ class ManagerViewModel(application: Application) : AndroidViewModel(application)
     /** Toggles and removals wait for the [BundleManager] lock off the main thread, one at a time to keep their order. */
     private val bundleChanges = Dispatchers.IO.limitedParallelism(1)
 
+    /** Patch settings are stored off the main thread too, in order, without waiting for bundle changes. */
+    private val patchChanges = Dispatchers.IO.limitedParallelism(1)
+
     init {
         SettingApplication.addServiceStateListener(this, true)
         checkUpdates()
@@ -163,23 +166,23 @@ class ManagerViewModel(application: Application) : AndroidViewModel(application)
 
     fun install(source: PatchSource) {
         val manager = manager ?: return
-        _state.update { it.copy(busySources = it.busySources + source.id) }
-        val before = manager.installed
         viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    val release = SourceClient.latestRelease(source)
-                    val bundles = release.bundles.map { manager.install(it, source.id, before) }
-                    store.update(source.id) { it.copy(installedVersion = release.version) }
-                    release to bundles
+            val result = _state.whileBusy(source.id) {
+                withContext(Dispatchers.IO) {
+                    manager.installGuarded({ message(R.string.install_failed, it) }) { before ->
+                        val release = SourceClient.latestRelease(source)
+                        val bundles = release.bundles.map { manager.install(it, source.id, before) }
+                        store.update(source.id) { it.copy(installedVersion = release.version) }
+                        release to bundles
+                    }
                 }
             }
-            _state.update { it.copy(busySources = it.busySources - source.id) }
-            result.onSuccess { (release, bundles) ->
+            result.onSuccess { (before, installed) ->
+                val (release, bundles) = installed
                 _state.update { it.copy(releases = it.releases + (source.id to Result.success(release))) }
                 message(R.string.bundles_installed, bundles.joinToString { "${it.name} ${it.version}" })
                 requestMissingScope(bundles.flatMap { newApps(it, before) })
-            }.onFailure { message(R.string.install_failed, it.message) }
+            }
             refresh()
         }
     }
@@ -202,15 +205,16 @@ class ManagerViewModel(application: Application) : AndroidViewModel(application)
 
     fun importBundle(uri: Uri) {
         val manager = manager ?: return
-        val before = manager.installed
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
-                runCatching { context.contentResolver.openInputStream(uri)!!.use { manager.install(it, null) } }
+                manager.installGuarded({ message(R.string.install_failed, it) }) {
+                    context.contentResolver.openInputStream(uri)!!.use { manager.install(it, null) }
+                }
             }
-            result.onSuccess {
-                message(R.string.bundles_installed, "${it.name} ${it.version}")
-                requestMissingScope(newApps(it, before))
-            }.onFailure { message(R.string.install_failed, it.message) }
+            result.onSuccess { (before, bundle) ->
+                message(R.string.bundles_installed, "${bundle.name} ${bundle.version}")
+                requestMissingScope(newApps(bundle, before))
+            }
             refresh()
         }
     }
@@ -264,12 +268,14 @@ class ManagerViewModel(application: Application) : AndroidViewModel(application)
     /** Hooked apps only load bundles if the app is in the module scope. */
     fun requestMissingScope(packages: Collection<String> = _state.value.missingScope) {
         val manager = manager ?: return
-        val missing = runCatching { manager.missingScope() }.getOrDefault(emptyList()).filter { it in packages }
-        if (missing.isEmpty()) return
-        manager.requestScope(missing) { result ->
-            _messages.tryEmit(result)
-            viewModelScope.launch { refresh() }
-        }
+        manager.requestScopeGuarded(
+            packages,
+            onResult = { result ->
+                _messages.tryEmit(result)
+                viewModelScope.launch { refresh() }
+            },
+            onFailure = { message(R.string.scope_request_failed, it) },
+        )
     }
 
     /** Frameworks only put a legacy module's own app in its scope by themselves, so NexAlloy asks for it. */
@@ -303,20 +309,38 @@ class ManagerViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun setPatchEnabled(packageName: String, bundle: InstalledBundle, patch: Patch, enabled: Boolean) {
-        val service = _state.value.service ?: return
-        service.getRemotePreferences(packageName).edit()
-            .putBoolean(patchPreferenceKey(bundle.id, patch.name), enabled).apply()
+    /** Stores whether [patch] is enabled, and calls [onFailure] if that failed. */
+    fun setPatchEnabled(
+        packageName: String,
+        bundle: InstalledBundle,
+        patch: Patch,
+        enabled: Boolean,
+        onFailure: () -> Unit,
+    ) {
+        val values = mapOf(patchPreferenceKey(bundle.id, patch.name) to enabled)
+        viewModelScope.launch {
+            storePatchSettings(packageName, values).onFailure { onFailure() }
+        }
     }
 
-    /** Sets every patch of the app to its default (or to off, if [defaults] is false). */
-    fun resetPatches(packageName: String, patches: List<BundlePatches>, defaults: Boolean) {
-        val service = _state.value.service ?: return
-        val editor = service.getRemotePreferences(packageName).edit()
-        for (group in patches) for ((patch, _) in group.patches) {
-            editor.putBoolean(patchPreferenceKey(group.bundle.id, patch.name), defaults && patch.use)
+    /** Sets every patch of the app to its default (or to off, if [defaults] is false), then calls [onDone]. */
+    fun resetPatches(packageName: String, patches: List<BundlePatches>, defaults: Boolean, onDone: () -> Unit) {
+        val values = patches.flatMap { group ->
+            group.patches.map { (patch, _) -> patchPreferenceKey(group.bundle.id, patch.name) to (defaults && patch.use) }
+        }.toMap()
+        viewModelScope.launch {
+            storePatchSettings(packageName, values)
+            onDone()
         }
-        editor.apply()
+    }
+
+    private suspend fun storePatchSettings(packageName: String, values: Map<String, Boolean>): Result<Unit> {
+        val service = _state.value.service ?: return Result.success(Unit)
+        return withContext(patchChanges + NonCancellable) {
+            serviceCall({ message(R.string.patch_change_failed, it) }) {
+                writePatchSettings(service.getRemotePreferences(packageName), values)
+            }
+        }
     }
 
     // endregion

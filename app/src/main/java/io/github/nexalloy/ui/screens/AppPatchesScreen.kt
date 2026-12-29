@@ -104,13 +104,11 @@ fun AppPatchesScreen(viewModel: ManagerViewModel, packageName: String, navContro
                         val groups = result?.getOrNull().orEmpty()
                         DropdownMenuItem(text = { Text(stringResource(R.string.action_restore_defaults)) }, onClick = {
                             menu = false
-                            viewModel.resetPatches(packageName, groups, defaults = true)
-                            reload++
+                            viewModel.resetPatches(packageName, groups, defaults = true) { reload++ }
                         })
                         DropdownMenuItem(text = { Text(stringResource(R.string.action_disable_all)) }, onClick = {
                             menu = false
-                            viewModel.resetPatches(packageName, groups, defaults = false)
-                            reload++
+                            viewModel.resetPatches(packageName, groups, defaults = false) { reload++ }
                         })
                     }
                 },
@@ -191,7 +189,8 @@ fun AppPatchesScreen(viewModel: ManagerViewModel, packageName: String, navContro
                         val checked = enabled[key] ?: patch.use
                         fun toggle(value: Boolean) {
                             enabled[key] = value
-                            viewModel.setPatchEnabled(packageName, group.bundle, patch, value)
+                            // Reloading shows the stored value again.
+                            viewModel.setPatchEnabled(packageName, group.bundle, patch, value) { reload++ }
                         }
                         ListItem(
                             headlineContent = { Text(patch.name) },
