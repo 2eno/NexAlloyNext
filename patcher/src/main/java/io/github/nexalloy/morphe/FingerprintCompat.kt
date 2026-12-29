@@ -424,70 +424,20 @@ open class Fingerprint(
         } else {
             val instructions = method.instructions.toList() ?: return null
 
-            fun matchFilters(): List<Match.InstructionMatch>? {
-                val lastMethodIndex = instructions.lastIndex
-                var instructionMatches: MutableList<Match.InstructionMatch>? = null
+            val matchedIndices = findInstructionIndices(
+                instructions.size,
+                filtersLocal.map { it.location }
+            ) { filterIndex, instructionIndex ->
+                filtersLocal[filterIndex].matches(method, instructions[instructionIndex])
+            } ?: return null
 
-                var firstInstructionIndex = 0
-                var lastMatchIndex = -1
-
-                firstFilterLoop@ while (true) {
-                    // Matched index of the first filter.
-                    var firstFilterIndex = -1
-                    var subIndex = firstInstructionIndex
-
-                    for (filterIndex in filtersLocal.indices) {
-                        val filter = filtersLocal[filterIndex]
-                        val location = filter.location
-                        var instructionsMatched = false
-
-                        while (subIndex <= lastMethodIndex &&
-                            location.indexIsValidForMatching(
-                                lastMatchIndex, subIndex
-                            )
-                        ) {
-                            val instruction = instructions[subIndex]
-                            if (filter.matches(method, instruction)) {
-                                lastMatchIndex = subIndex
-
-                                if (filterIndex == 0) {
-                                    firstFilterIndex = subIndex
-                                }
-                                if (instructionMatches == null) {
-                                    instructionMatches = ArrayList(filtersLocal.size)
-                                }
-                                instructionMatches += Match.InstructionMatch(
-                                    filter,
-                                    subIndex,
-                                    instruction
-                                )
-                                instructionsMatched = true
-                                subIndex++
-                                break
-                            }
-                            subIndex++
-                        }
-
-                        if (!instructionsMatched) {
-                            if (filterIndex == 0) {
-                                return null // First filter has no more matches to start from.
-                            }
-
-                            // Try again with the first filter, starting from
-                            // the next possible first filter index.
-                            firstInstructionIndex = firstFilterIndex + 1
-                            lastMatchIndex = -1
-                            instructionMatches?.clear()
-                            continue@firstFilterLoop
-                        }
-                    }
-
-                    // All instruction filters matches.
-                    return instructionMatches
-                }
+            matchedIndices.mapIndexed { filterIndex, instructionIndex ->
+                Match.InstructionMatch(
+                    filtersLocal[filterIndex],
+                    instructionIndex,
+                    instructions[instructionIndex]
+                )
             }
-
-            matchFilters() ?: return null
         }
 
         return Match(
