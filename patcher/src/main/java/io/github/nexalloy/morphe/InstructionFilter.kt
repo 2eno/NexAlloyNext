@@ -1112,7 +1112,7 @@ fun instanceOf(
 fun instanceOf(
     type: () -> String,
     location: InstructionLocation = InstructionLocation.MatchAfterAnywhere()
-) = CheckCastFilter(type, location)
+) = InstanceOfFilter(type, location)
 
 /**
  * Opcode type [Opcode.INSTANCE_OF] with a non obfuscated class type.
@@ -1125,7 +1125,7 @@ fun instanceOf(
     type: String,
     comparison: StringComparisonType,
     location: InstructionLocation = InstructionLocation.MatchAfterAnywhere()
-) = CheckCastFilter({ type }, location)
+) = InstanceOfFilter({ type }, location)
 
 /**
  * Opcode type [Opcode.INSTANCE_OF] with a non obfuscated class type.
@@ -1138,7 +1138,33 @@ fun instanceOf(
     type: () -> String,
     comparison: StringComparisonType,
     location: InstructionLocation = InstructionLocation.MatchAfterAnywhere()
-) = CheckCastFilter(type, location)
+) = InstanceOfFilter(type, location)
+
+// Binary compatibility only: the overloads below used to return CheckCastFilter by mistake. The return
+// type is part of the JVM method descriptor, so published bundles still link against these declarations
+// (and their synthetic $default variants) and would fail with a NoSuchMethodError without them.
+// InstanceOfFilter and CheckCastFilter are unrelated final classes, so these can only keep the old
+// behavior of matching Opcode.CHECK_CAST. Bundles get the fix by recompiling against the overloads above.
+
+@Deprecated("Binary compatibility only", level = DeprecationLevel.HIDDEN)
+fun instanceOf(
+    type: () -> String,
+    location: InstructionLocation = InstructionLocation.MatchAfterAnywhere()
+): CheckCastFilter = CheckCastFilter(type, location)
+
+@Deprecated("Binary compatibility only", level = DeprecationLevel.HIDDEN)
+fun instanceOf(
+    type: String,
+    comparison: StringComparisonType,
+    location: InstructionLocation = InstructionLocation.MatchAfterAnywhere()
+): CheckCastFilter = CheckCastFilter({ type }, location)
+
+@Deprecated("Binary compatibility only", level = DeprecationLevel.HIDDEN)
+fun instanceOf(
+    type: () -> String,
+    comparison: StringComparisonType,
+    location: InstructionLocation = InstructionLocation.MatchAfterAnywhere()
+): CheckCastFilter = CheckCastFilter(type, location)
 
 
 class CheckCastFilter internal constructor(
