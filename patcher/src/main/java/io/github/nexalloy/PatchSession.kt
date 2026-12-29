@@ -4,6 +4,7 @@ package io.github.nexalloy
 
 import android.app.Application
 import android.content.Context.MODE_PRIVATE
+import android.content.SharedPreferences
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -16,14 +17,19 @@ import org.luckypray.dexkit.annotations.DexKitExperimentalApi
 import kotlin.system.measureTimeMillis
 
 @Suppress("UNCHECKED_CAST")
-class SharedPrefCache(app: Application) : DexKitCacheBridge.Cache {
-    val pref = app.getSharedPreferences("nexalloy_dexkit", MODE_PRIVATE)!!
+class SharedPrefCache internal constructor(val pref: SharedPreferences) : DexKitCacheBridge.Cache {
+    constructor(app: Application) : this(app.getSharedPreferences("nexalloy_dexkit", MODE_PRIVATE)!!)
+
+    /** Whether the map differs from what was last committed. */
+    private var dirty = false
     private val map = mutableMapOf<String, String>().apply {
         putAll(pref.all as Map<String, String>)
     }
 
     override fun clearAll() {
+        if (map.isEmpty()) return
         map.clear()
+        dirty = true
     }
 
     override fun getString(key: String, default: String?): String? = map.getOrDefault(key, default)
@@ -36,24 +42,26 @@ class SharedPrefCache(app: Application) : DexKitCacheBridge.Cache {
         map.getOrDefault(key, null)?.takeIf(String::isNotBlank)?.split('|') ?: default
 
     override fun putString(key: String, value: String) {
-        map.put(key, value)
+        if (map.put(key, value) != value) dirty = true
     }
 
     override fun putStringList(key: String, value: List<String>) {
-        map.put(key, value.joinToString("|"))
+        putString(key, value.joinToString("|"))
     }
 
     override fun remove(key: String) {
-        map.remove(key)
+        if (map.remove(key) != null) dirty = true
     }
 
+    /** Writes the cache to the preferences if it changed since the last successful write. */
     fun saveCache() {
+        if (!dirty) return
         val edit = pref.edit()
         edit.clear()
         map.forEach { (k, v) ->
             edit.putString(k, v)
         }
-        edit.commit()
+        if (edit.commit()) dirty = false
     }
 }
 
