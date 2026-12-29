@@ -33,6 +33,7 @@
     <string name="action_request">Request</string>
     <string name="up_to_date">Everything is up to date</string>
     <string name="update_check_failed">Update check failed: %s</string>
+    <string name="source_check_failed">Source check failed: %s</string>
 
     <!-- Patches -->
     <string name="patch_sources_summary">Patch sources provide patch bundles, like the patch sources of Morphe. A source is a GitHub repository whose releases contain .nxb bundles, or the URL of a bundle JSON file.</string>
