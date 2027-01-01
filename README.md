@@ -50,10 +50,24 @@ A patch source is one of:
   its latest release. Enable *Use pre-releases* to also consider pre-releases; sources without a stable release use their latest pre-release.
 - **A bundle JSON URL**, in the format of Morphe's `patches-bundle.json`:
   ```json
-  { "version": "1.2.0", "download_url": "https://example.com/my-patches-1.2.0.nxb", "description": "Changelog" }
+  { "version": "1.2.0", "download_url": "https://example.com/my-patches-1.2.0.nxb", "description": "Changelog", "sha256": "<hex>" }
   ```
+  `sha256` is optional, but recommended: the SHA-256 of the `.nxb` file as 64 hex characters.
 
 You can also import a `.nxb` file from storage.
+
+#### Bundle checksums
+
+NexAlloyNext checks a downloaded bundle against the SHA-256 checksum its source states:
+
+- **Bundle JSON:** the `sha256` field. Leaving it out, empty or `null` states no checksum.
+- **GitHub repository:** the `digest` of the release asset, which GitHub provides for uploaded assets. Without a
+  usable `digest`, NexAlloyNext reads the release asset named after the bundle plus `.sha256`
+  (`<name>.nxb.sha256`). It contains the hex hash alone or a `sha256sum` line (`<hex>  <name>.nxb`).
+
+If a source states no checksum, the bundle can still be installed, but the source is marked as unverified.
+A bundle is **not installed** if its stated checksum does not match the download, cannot be fetched (the
+`.sha256` asset) or is malformed.
 
 ## Patch bundles
 

@@ -87,7 +87,8 @@ dependencies {
 ```
 
 `./gradlew :bundle:assembleBundle` writes `build/outputs/bundle/<module>-<version>.nxb`. Publish it as a release
-asset, and users can add the repository as a patch source.
+asset, and users can add the repository as a patch source. See [bundle checksums](README.md#bundle-checksums) for
+how the download is verified; a bundle JSON source should state `sha256`.
 
 The patcher API is published to the Maven repository `https://raw.githubusercontent.com/2eno/NexAlloyNext/maven`
 by the release workflow. Add it and `https://api.xposed.info` to your repositories.

@@ -9,7 +9,8 @@ A standalone project that builds a [NexAlloyNext](https://github.com/2eno/NexAll
 4. `./gradlew :bundle:assembleBundle` builds `bundle/build/outputs/bundle/bundle-<version>.nxb`. Install it in NexAlloy
    with *Import bundle from file*.
 5. Push a tag: the [release workflow](.github/workflows/release.yml) attaches the bundle to a GitHub release. Users add
-   your repository (`owner/repo`) as a patch source in NexAlloy.
+   your repository (`owner/repo`) as a patch source in NexAlloy. See
+   [bundle checksums](https://github.com/2eno/NexAlloyNext#bundle-checksums) for how the download is verified.
 
 `buildSrc/` holds a copy of the `nexalloy.bundle` plugin from NexAlloy's `build-logic/`, and `gradle.properties` the
 patcher version to compile against. Update both when targeting a newer NexAlloy.
