@@ -486,7 +486,7 @@ class MethodCallFilter internal constructor(
 
     internal companion object {
         private val regex =
-            Regex("""^(L[^;]+;)->([^(\s]+)\(([^)]*)\)(\[?L[^;]+;|\[?[BCSIJFDZV])${'$'}""")
+            Regex("""^(L[^;]+;)->([^(\s]+)\(([^)]*)\)(\[*L[^;]+;|\[*[BCSIJFDZV])${'$'}""")
 
         internal fun parseJvmMethodCall(
             methodSignature: String,
@@ -743,7 +743,7 @@ class FieldAccessFilter internal constructor(
     }
 
     internal companion object {
-        private val regex = Regex("""^(L[^;]+;)->([^:]+):(\[?L[^;]+;|\[?[BCSIJFDZV])${'$'}""")
+        private val regex = Regex("""^(L[^;]+;)->([^:]+):(\[*L[^;]+;|\[*[BCSIJFDZV])${'$'}""")
 
         internal fun parseJvmFieldAccess(
             fieldSignature: String,
