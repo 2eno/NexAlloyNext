@@ -21,6 +21,9 @@ import org.luckypray.dexkit.wrap.DexMethod
 import java.lang.reflect.Constructor
 import java.lang.reflect.Member
 import java.lang.reflect.Method
+import kotlin.jvm.internal.CallableReference
+import kotlin.jvm.internal.ClassBasedDeclarationContainer
+import kotlin.reflect.KProperty
 import kotlin.reflect.KProperty0
 
 typealias FindFunc = DexKitBridge.() -> Any
@@ -134,6 +137,19 @@ internal class PatchTracker(
     }
 }
 
+// All fingerprints of a bundle share one DexKit cache, so keys include the declaring scope.
+internal fun fingerprintCacheKey(fingerprint: Fingerprint): String {
+    // Checked explicitly, because anonymous classes have a javaClass.name too.
+    checkNotNull(fingerprint::class.simpleName) { "Anonymous Fingerprint has no cache key" }
+    return fingerprint.javaClass.name
+}
+
+internal fun propertyCacheKey(property: KProperty<*>): String {
+    val owner = (property as? CallableReference)?.owner as? ClassBasedDeclarationContainer
+        ?: return property.name
+    return "${owner.jClass.name}.${property.name}"
+}
+
 /**
  * Applies the patches of one [PatchBundle] to the hooked app.
  *
@@ -166,7 +182,7 @@ class PatchExecutor(
     fun dependsOn(vararg patches: Patch) = tracker.dependsOn(*patches)
 
     val KProperty0<FindMethodFunc>.dexMethod
-        get() = getDexMethod(this.name, this.get())
+        get() = getDexMethod(propertyCacheKey(this), this.get())
 
     val KProperty0<FindMethodFunc>.method
         get() = dexMethod.toMethod()
@@ -189,13 +205,13 @@ class PatchExecutor(
     }
 
     val KProperty0<FindMethodListFunc>.dexMethodList
-        get() = getDexMethods(this.name, this.get())
+        get() = getDexMethods(propertyCacheKey(this), this.get())
 
     val KProperty0<FindFieldListFunc>.dexFieldList
-        get() = getDexFields(this.name, this.get())
+        get() = getDexFields(propertyCacheKey(this), this.get())
 
     val KProperty0<FindFieldFunc>.dexField
-        get() = getDexField(this.name, this.get())
+        get() = getDexField(propertyCacheKey(this), this.get())
 
     val KProperty0<FindFieldFunc>.field
         get() = dexField.toField()
@@ -207,7 +223,7 @@ class PatchExecutor(
         get() = classLoader.loadClass(dexField.className)
 
     val KProperty0<FindClassFunc>.dexClass
-        get() = getDexClass(this.name, this.get())
+        get() = getDexClass(propertyCacheKey(this), this.get())
 
     val KProperty0<FindClassFunc>.clazz
         get() = dexClass.toClass()
@@ -215,7 +231,7 @@ class PatchExecutor(
     // Fingerprint object extensions
 
     private val Fingerprint.cacheKey
-        get() = this::class.simpleName ?: error("Anonymous Fingerprint has no cache key")
+        get() = fingerprintCacheKey(this)
 
     fun Fingerprint.hookMethod(block: HookDsl<IHookCallback>.() -> Unit) {
         getDexMethod(cacheKey) { this@hookMethod.run() }.hookMethod(block)
