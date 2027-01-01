@@ -476,7 +476,7 @@ class MethodCallFilter internal constructor(
     context(matcher: MethodMatcher)
     override fun addQuery() {
         matcher.addInvoke {
-            this@MethodCallFilter.definingClass?.let(::getTypeNameCompat)?.let { declaredClass(it) }
+            this@MethodCallFilter.definingClass?.let(::definingClassMatcher)?.let { declaredClass(it) }
             this@MethodCallFilter.name?.let { name(it) }
             this@MethodCallFilter.parameters?.let { parameters(it) }
             this@MethodCallFilter.returnType?.let { returns(it) }
@@ -731,11 +731,11 @@ class FieldAccessFilter internal constructor(
     context(matcher: MethodMatcher)
     override fun addQuery() {
 
-        val declaredClassName = this@FieldAccessFilter.definingClass?.let(::getTypeNameCompat)
+        val declaredClass = this@FieldAccessFilter.definingClass?.let(::definingClassMatcher)
 
-        (declaredClassName ?: name ?: type)?.let { _ ->
+        (declaredClass ?: name ?: type)?.let { _ ->
             matcher.addUsingField {
-                declaredClassName?.let { declaredClass(it) }
+                declaredClass?.let { declaredClass(it) }
                 this@FieldAccessFilter.name?.let { name(it) }
                 this@FieldAccessFilter.type?.let(::getTypeNameCompat)?.let { type(it) }
             }

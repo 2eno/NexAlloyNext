@@ -14,12 +14,47 @@ import org.luckypray.dexkit.result.InstructionData
 import org.luckypray.dexkit.result.MethodData
 import org.luckypray.dexkit.util.DexSignUtil.getTypeName
 
+private const val PRIMITIVE_DESCRIPTORS = "BCDFIJSVZ"
+
+private val primitiveTypeNames =
+    PRIMITIVE_DESCRIPTORS.map { getTypeName(it.toString()) }.toSet()
+
+/**
+ * Converts a complete type descriptor to a DexKit type name.
+ * Returns null (no constraint) for `this` and for partial type declarations.
+ */
 fun getTypeNameCompat(it: String): String? {
-    return when {
-        it == "this" -> null
-        it.trimStart('[').startsWith('L') && !it.endsWith(';') -> null
-        else -> getTypeName(it)
-    }
+    if (it == "this") return null
+
+    val comparison = StringComparisonType.typeDeclarationToComparison(it)
+    val component = it.trimStart('[')
+    val isPrimitive = component.length == 1 && component[0] in PRIMITIVE_DESCRIPTORS
+    val isClass = comparison == StringComparisonType.EQUALS && component.startsWith('L')
+
+    return if (isPrimitive || isClass) getTypeName(it) else null
+}
+
+/**
+ * Class matcher for a defining class declaration. Unlike [getTypeNameCompat],
+ * partial class declarations are kept as partial class name matches.
+ */
+internal fun definingClassMatcher(declaration: String): ClassMatcher? {
+    if (declaration == "this") return null
+    getTypeNameCompat(declaration)?.let { return ClassMatcher().className(it) }
+    if ('[' in declaration) return null
+
+    // DexKit adds the leading 'L' and trailing ';' itself, as required by the match type.
+    val comparison = StringComparisonType.typeDeclarationToComparison(declaration)
+    val name = when (comparison) {
+        StringComparisonType.STARTS_WITH -> declaration.removePrefix("L")
+        StringComparisonType.ENDS_WITH -> declaration.removeSuffix(";")
+        else -> declaration
+    }.replace('/', '.')
+
+    // DexKit would read a bare primitive name as the primitive type.
+    if (name.isEmpty() || name in primitiveTypeNames) return null
+
+    return ClassMatcher().className(name, comparison.value)
 }
 
 enum class AccessFlags(val modifier: Int) {
@@ -237,7 +272,7 @@ open class Fingerprint(
     }
 
     private val methodMatcherBuilder = fun MethodMatcher.(): Unit {
-        definingClass?.let(::getTypeNameCompat)?.let { declaredClass(it) }
+        definingClass?.let(::definingClassMatcher)?.let { declaredClass(it) }
         if (name != null) name(name)
         if (accessFlags != null) accessFlags(*accessFlags.toTypedArray())
         if (returnType != null) returns(returnType)
